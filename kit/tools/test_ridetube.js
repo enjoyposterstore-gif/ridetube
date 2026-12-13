@@ -12,7 +12,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { Ctl, Model, clock, followStoreProxy, driveLock } = require('../../apps/jap_ridetube/yt');
+const { Ctl, Model, clock, followStoreProxy } = require('../../apps/jap_ridetube/yt');
 
 const quiet = { info() {}, warn() {}, error(m, e) { throw e || new Error(m); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -115,32 +115,6 @@ async function clientAndModel() {
         assert.strictEqual(m2.storeProxy, false, 'chosen off kept at the next start: sent as off');
     }
 
-    // the drive lock survives a restart while driving (an update): the parked yes is kept with the settings
-    {
-        const old = { video_driving: true }, so = { get: (k) => old[k], set: (k, v) => { old[k] = v; } };
-        assert.strictEqual(driveLock(so)(true, true), false, 'an update from before 0.6.3 with it on: the picture stays');
-        assert.strictEqual(old.video_driving_ok, true, 'and that is saved');
-        const vals = { video_driving: false }, st = { get: (k) => vals[k], set: (k, v) => { vals[k] = v; } };
-        let lock = driveLock(st);
-        assert.strictEqual(lock(false, true), true, 'off');
-        vals.video_driving = true;   // switched on while moving
-        assert.strictEqual(lock(true, true), true, 'switched on while moving: no video');
-        assert.strictEqual(vals.video_driving_ok, false, 'the no saved');
-        lock = driveLock(st);
-        assert.strictEqual(lock(true, true), true, 'restarted while moving after an on while moving: still no video');
-        assert.strictEqual(lock(true, false), false, 'parked with it on: video');
-        assert.strictEqual(vals.video_driving_ok, true, 'the parked yes saved');
-        lock = driveLock(st);   // the app restarts (an update) while driving
-        assert.strictEqual(lock(true, true), false, 'restarted while moving: the passenger keeps the picture');
-        assert.strictEqual(lock(false, true), true, 'switched off while moving: at once');
-        assert.strictEqual(vals.video_driving_ok, false);
-        assert.strictEqual(lock(true, true), true, 'switched on again while moving: does not count');
-        lock = driveLock(st);
-        assert.strictEqual(lock(true, true), true, 'nor after a restart');
-        vals.video_driving = false; vals.video_driving_ok = true;
-        assert.strictEqual(driveLock(st)(true, true), true, 'a saved yes without the setting on counts for nothing');
-    }
-
     // first results: no thumb asked on its own (the screens ask for the tiles they draw: wantThumb), each asked once
     assert.ok(m.search('first'));
     d.send({ ev: 'results', q: 'first', items: [{ id: 'lib1', title: 'First' }, { bad: 1 }] });
@@ -203,7 +177,7 @@ async function clientAndModel() {
     d.send({ ev: 'state', state: 'preparing', pct: 42, id: 'aaa', title: 'Cat video' });
     await until(() => m.pct === 42, 2000, 'pct');
     m.setWantVideo(true);
-    await lastIs(d, { cmd: 'video', on: true }, 'player shown, parked: video on');
+    await lastIs(d, { cmd: 'video', on: true }, 'player shown: video on');
     const nVideo = d.cmds('video').length;
     d.send({ ev: 'state', state: 'playing', pct: 100, id: 'aaa', title: 'Cat video' });
     d.send({ ev: 'time', elapsed: 5000, total: 60000 });
@@ -221,7 +195,7 @@ async function clientAndModel() {
     m.elapsed = 55000; m.skip(10000);
     await lastIs(d, { cmd: 'seek', ms: 59000 }, '+10 s clamps 1 s before the end');
     m.setWantVideo(false);
-    await lastIs(d, { cmd: 'video', on: false }, 'driving or hidden: video off');
+    await lastIs(d, { cmd: 'video', on: false }, 'player hidden: video off');
     await sleep(50);
     const n = d.got.length;
     m.setWantVideo(false);
@@ -406,7 +380,7 @@ async function appFrames() {
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
     const disp = hu.display;
     { const pres = disp.present.bind(disp); disp.present = (n, cv, si) => { hu.lastCv = cv; return pres(n, cv, si); }; }
-    // parked: the car reads 0 km/h (the video gate counts no speed as moving)
+    // parked: the car reads 0 km/h
     let speedH = null;
     let batH = null;
     let rockerH = null, rockerIface = null;
@@ -482,7 +456,7 @@ async function appFrames() {
     assert.ok(f.types.indexOf(13) >= 0, 'VIDEO (13) names the decoder file');
     assert.ok(f.op19, 'player frame draws video 1 (op 19)');
     const plays = d.cmds('video');
-    assert.deepStrictEqual(plays.slice(-1)[0], { cmd: 'video', on: true }, 'player shown and parked: video on');
+    assert.deepStrictEqual(plays.slice(-1)[0], { cmd: 'video', on: true }, 'player shown: video on');
     // where the kit runs the screen (a renderer that routes touch, full-screen layout): no bar; the player covers the
     // whole screen with its overlay (targets ov:*), a tap beside them hides it, any tap or the controller shows it
     disp.gpu.touch = true; disp._place();
@@ -556,7 +530,7 @@ async function appFrames() {
         const SW = pl.w / pl.scale, SH = pl.h / pl.scale, ovPt = (X, Y) => [X - pl.ox / pl.scale, Y - pl.oy / pl.scale];
         const tap = (p) => { disp._touch(1, ...p); disp._touch(3, ...p); };
         const nPause1 = d.cmds('pause').length, nFill = d.cmds('fill').length;
-        // (parked: the speed read again, as the car sends it - a reading older than 5 s counts as driving: podcast mode)
+        // (parked: the speed read again, as the car sends it - the battery check needs a fresh speed reading)
         const parkedNow = () => speedH({ speedVehicleCentreOfGravity: 0 });
         const at50 = async () => { parkedNow(); d.send({ ev: 'time', elapsed: 50000, total: 200000 }); disp.onPageFocus('ov:rw'); await sleep(300); await hu.loopFn(); };
         await at50();
@@ -617,50 +591,15 @@ async function appFrames() {
         await hu.loopFn();
         assert.ok(disp.pageTargets.find((t) => t.key === 'ov:rw').w < 300, 'the controller shows it');
         console.log('ok   full-screen player: overlay controls, hides on a tap, a tap or the controller shows it');
-        // driving: podcast mode - no picture, the big controls always there (no overlay to wake)
+        // Driving and a missing speed reading use the same video player.
+        const videoCommands = d.cmds('video').length;
+        for (const speed of [{ speedVehicleCentreOfGravity: 50 * 64 }, {}]) {
+            speedH(speed);
+            await sleep(300); await hu.loopFn();
+            assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'video stays visible with speed ' + JSON.stringify(speed));
+            assert.strictEqual(d.cmds('video').length, videoCommands, 'speed does not toggle the decoder');
+        }
         speedH({ speedVehicleCentreOfGravity: 50 * 64 });
-        const seeks = d.cmds('seek').length;
-        await sleep(300); await hu.loopFn();                 // (an unchanged model redraws within 250 ms)
-        assert.ok(!frame().vrect, 'no video while driving');
-        // Video while driving on (a car coded for video in motion): switched on while moving, it waits for a stop;
-        // switched on while parked, the picture stays while moving
-        // switched on, it shows the disclaimer first: Cancel turns it off again, only I agree makes it count
-        hu.ctx.settings.set('video_driving', true);
-        await sleep(300); await hu.loopFn();
-        assert.ok(disp.pageTargets.some((t) => t.key === 'risk:ok') && disp.pageTargets.some((t) => t.key === 'risk:cancel'), 'disclaimer: ' + keys());
-        disp.pageTargets.find((t) => t.key === 'risk:cancel').run();
-        await sleep(300); await hu.loopFn();
-        assert.strictEqual(hu.ctx.settings.get('video_driving'), false, 'Cancel turns Video while driving off');
-        hu.ctx.settings.set('video_driving', true);
-        await sleep(300); await hu.loopFn();
-        speedH({ speedVehicleCentreOfGravity: 0 });          // parked, not agreed yet: still nothing while moving after
-        await sleep(300); await hu.loopFn();
-        speedH({ speedVehicleCentreOfGravity: 50 * 64 });
-        await sleep(300); await hu.loopFn();
-        assert.ok(!frame().vrect, 'not agreed: no video while driving');
-        disp.pageTargets.find((t) => t.key === 'risk:ok').run();
-        await sleep(300); await hu.loopFn();
-        assert.strictEqual(hu.ctx.settings.get('video_driving'), true, 'I agree keeps it on');
-        assert.ok(!frame().vrect, 'Video while driving agreed while moving: no picture until parked');
-        speedH({ speedVehicleCentreOfGravity: 0 });
-        await sleep(300); await hu.loopFn();
-        speedH({ speedVehicleCentreOfGravity: 50 * 64 });
-        await sleep(300); await hu.loopFn();
-        assert.ok(frame().vrect, 'Video while driving: video while moving');
-        assert.deepStrictEqual(d.cmds('video').slice(-1)[0], { cmd: 'video', on: true }, 'Video while driving: video on');
-        hu.ctx.settings.set('video_driving', false);
-        await sleep(300); await hu.loopFn();
-        assert.ok(!frame().vrect, 'setting off: no video while driving again');
-        console.log('ok   Video while driving setting keeps the picture while moving');
-        ['ov:rw', 'ov:play', 'ov:ff', 'ov:close'].forEach((k) => assert.ok(disp.pageTargets.some((t) => t.key === k && t.w > 120 && t.w < 300), 'podcast control ' + k + ': ' + keys()));
-        assert.ok(disp.pageTargets.some((t) => t.key === 'ov:repeat'), 'podcast: Repeat in the header: ' + keys());
-        disp.pageTargets.find((t) => t.key === 'ov:ff').run();
-        await until(() => d.cmds('seek').length > seeks, 2000, 'a podcast +10 s');
-        assert.ok(disp.pageTargets.some((t) => t.key === 'ov:bar' && t.turn), 'podcast: the knob seeks on the bar');
-        await sleep(300); await hu.loopFn();
-        const podBar = disp.pageTargets.find((t) => t.key === 'ov:bar'), pAt = (k) => [podBar.x + 10 + (podBar.w - 20) * k, podBar.y + podBar.h / 2];
-        disp._touch(1, ...pAt(0.1)); disp._touch(2, ...pAt(0.5)); disp._touch(3, ...pAt(0.5));
-        await lastIs(d, { cmd: 'seek', ms: 100000 }, 'podcast: the bar dragged with a finger');
         // a failed play while driving: Try again in the middle (the same video)
         d.send({ ev: 'state', state: 'error', id: 'aaa', title: 'Song' }); d.send({ ev: 'error', msg: 'fetch: boom' });
         await sleep(300); await hu.loopFn();
@@ -674,7 +613,7 @@ async function appFrames() {
         d.send({ ev: 'state', state: 'playing', id: 'aaa', title: 'Song' }); d.send({ ev: 'time', elapsed: 21000, total: 200000 });
         speedH({ speedVehicleCentreOfGravity: 0 });
         await sleep(300); await hu.loopFn();
-        console.log('ok   podcast mode while driving: no picture, big controls, knob seek, Try again');
+        console.log('ok   video stays visible while driving; playback can be retried');
         // Close: the video ends now (the daemon's stop: sound, speakers, decoder), off the player onto the list
         await hu.loopFn();
         const nStop = d.cmds('stop').length;
@@ -988,16 +927,15 @@ async function appFrames() {
         // the side pane (service 0.5.9, caps comments, summary, ask): Comments and Ask in the top bar, each its own pane
         // right of the video (the picture narrower, the controls closer, Repeat left to the menu); comments as cards;
         // the knob scrolls it; Ask: YouTube's own on the account, else a Summarize question on the user's Gemini key
-        // (asked only when tapped); Remove key; podcast mode: no pane
-        speedH({ speedVehicleCentreOfGravity: 0 });   // (parked: the picture, so the pane)
+        // (asked only when tapped); Remove key; the pane stays open while driving
         d.send({ ev: 'hello', service: '0.5.9', caps: ['loop', 'comments', 'summary', 'ask', 'download'] });   // (download: the car's top bar, its fullest)
         d.send({ ev: 'gemini', set: false });
         d.send({ ev: 'auth', state: 'signed_out' });   // (no account, no key: the hint first)
         d.send({ ev: 'state', state: 'playing', id: 'ZYXWVUTSRQP' }); d.send({ ev: 'time', elapsed: 1000, total: 200000 });
-        for (let k = 0; k < 10 && !frame().vrect; k++) { await sleep(300); await hu.loopFn(); }
+        for (let k = 0; k < 10 && (!frame().vrect || !at(/^ov:notes$/) || !at(/^ov:ask$/)); k++) { await sleep(100); await hu.loopFn(); }
         disp.onPageFocus('ov:play'); await hu.loopFn();
         const full = frame().vrect;
-        assert.ok(full, 'the picture (parked)');
+        assert.ok(full, 'the picture in the player');
         assert.ok(at(/^ov:notes$/) && at(/^ov:ask$/), 'Comments and Ask in the top bar: ' + disp.pageTargets.map((x) => x.key));
         // the knob goes through the top bar as it reads, left to right (it went Back, Download, Comments, Ask, On phone)
         const rowOrder = () => { const top = disp.pageTargets.filter((t) => /^ov:/.test(t.key) && t.y + t.h / 2 < 120), ks = top.map((t) => t.key);
@@ -1121,10 +1059,10 @@ async function appFrames() {
         d.send({ ev: 'state', state: 'playing', id: 'ZYXWVUTSRQP' });
         speedH({ speedVehicleCentreOfGravity: 50 * 64 });
         await sleep(300); await hu.loopFn();
-        assert.ok(!at(/^ov:pane$/) && !at(/^ov:notes$/) && !at(/^ov:ask$/), 'driving (podcast mode): no pane, no button: ' + disp.pageTargets.map((x) => x.key));
+        assert.ok(at(/^ov:pane$/), 'the pane stays open while driving');
         speedH({ speedVehicleCentreOfGravity: 0 });
         await sleep(300); await hu.loopFn();
-        assert.ok(at(/^ov:pane$/), 'parked again: the pane back');
+        assert.ok(at(/^ov:pane$/), 'the pane stays open after parking');
         at(/^ov:pclose$/).run(); await sleep(50); await hu.loopFn();
         assert.ok(!at(/^ov:pane$/) && at(/^ov:repeat$/), 'closed: the full picture, Repeat back');
         // signed in: YouTube's own Ask (its words, its questions; an answer's moments seek, its videos play)
@@ -1220,7 +1158,7 @@ async function appFrames() {
         d.send({ ev: 'hello', service: '0.5.8', caps: ['loop'] });
         await sleep(100); await hu.loopFn();
         assert.ok(!at(/^ov:notes$/) && !at(/^ov:ask$/), 'an older service: no Comments, no Ask');
-        console.log('ok   side pane: comment cards and Ask (YouTube\'s, else the user\'s key, asked on a tap) right of the video, scrolled by the knob, Remove key, never in podcast mode');
+        console.log('ok   side pane: comment cards and Ask (YouTube\'s, else the user\'s key, asked on a tap) right of the video, scrolled by the knob, Remove key');
 
         // Playlists: a playlist plays on past its grid's row of four; members-only videos left out (the setting's default)
         hu.handlers.BTN_PL();
@@ -1275,7 +1213,7 @@ async function appFrames() {
         await on('plvideo0004', 500);
         await wheel('next'); await wheel('next');
         assert.deepStrictEqual(plays().slice(n0), ['plvideo0005', 'plvideo0004', 'plvideo0005', 'plvideo0006'], 'next, next: back through the list');
-        // podcast mode's -10 s / +10 s held: previous / next video (#18), with a finger and with the controller's press
+        // the player's -10 s / +10 s held: previous / next video (#18), with a finger and with the controller's press
         // (the kit's touch and controller paths); a quick tap still seeks
         const btn = (k) => disp.pageTargets.find((t) => t.key === k && t.w < 300);
         const show = async (k) => { disp.onPageFocus(k); await sleep(60); await hu.loopFn(); };   // (hidden, a press only wakes it)
@@ -1860,14 +1798,13 @@ async function wp9Frames(x) {
     d.send({ ev: 'remote_do', do: 'search', q: 'x'.repeat(201) });
     await sleep(150);
     assert.deepStrictEqual([d.cmds('play').length, d.cmds('search').length, d.cmds('sign_out').length, opens.length], [nPlay + 1, nSearch + 1, nOut, nOpen], 'bad actions dropped, the app not brought forward');
-    // driving: a phone video goes through the same video gate as a tap (podcast mode, no picture)
+    // driving: a phone video uses the same player as a tap
     speed(50 * 64);
     d.send({ ev: 'remote_do', do: 'play', id: 'PHONE000003' });
     await until(() => d.cmds('play').some((p) => p.id === 'PHONE000003'), 2000, 'the phone\'s video asked while driving');
     d.send({ ev: 'state', state: 'playing', id: 'PHONE000003' }); d.send({ ev: 'time', elapsed: 1000, total: 600000 });
     await sleep(100); await drawn();
-    assert.ok(texts.indexOf('Podcast mode · driving') >= 0, 'driving: podcast mode: ' + texts.join('|'));
-    assert.notDeepStrictEqual(d.cmds('video').slice(-1)[0], { cmd: 'video', on: true }, 'driving: no picture asked');
+    await lastIs(d, { cmd: 'video', on: true }, 'a phone video started while driving requests the picture');
     speed(0);
     // Turn off; then a phone action is ignored; an error says why it could not be turned on
     d.send({ ev: 'state', state: 'idle' });
@@ -2163,17 +2100,6 @@ async function wp10Frames(x) {
     assert.strictEqual(wp5.spells, sp, 'still no keyboard');
     hu.handlers.BTN_SEARCH(); await sleep(50);
     assert.deepStrictEqual([wp5.spells, hmi.MAIN_INFO], [sp, 'Typing works only while parked'], 'the menu\'s Search too: no keyboard, why in the info line');
-    // Video while driving agreed to (parked): typing works while driving too, as the picture does
-    speed(0); await sleep(50);
-    hu.ctx.settings.set('video_driving', true); await sleep(300); await drawn();
-    await until(() => disp.pageTargets.some((t) => t.key === 'risk:ok'), 2000, 'the disclaimer');
-    disp.pageTargets.find((t) => t.key === 'risk:ok').run(); await sleep(300); await drawn();
-    speed(50 * 64); await sleep(50);
-    hu.handlers.BTN_SEARCH(); await sleep(50);
-    assert.strictEqual(wp5.spells, sp + 1, 'agreed: the menu\'s Search opens the keyboard while driving');
-    hu.ctx.settings.set('video_driving', false); await sleep(300); await drawn();
-    hu.handlers.BTN_SEARCH(); await sleep(50);
-    assert.strictEqual(wp5.spells, sp + 1, 'switched off: no keyboard while driving again');
     // Menu: the HMI menu (the account, Settings, Send logs)
     tgt('r:0:::menu').run();
     await sleep(50);
@@ -2185,7 +2111,7 @@ async function wp10Frames(x) {
 
 // ======== WP12 Controller: every target of every page reached by turning the knob (the kit's own path, Display._ccu),
 // the controller never left on a key the page after a change lacks, pushed left goes back from the player and the
-// question pages (logs, clock warning, Video while driving)
+// question pages (logs and the clock warning)
 // ======== 0.6.0 downloads (cap download): Library on the rail and in the menu, On this car on Home, the player's
 // Download / Downloaded, a downloading tile, signed out Continue watching and On this car, the offline hint
 async function offlineFrames(x) {
@@ -2426,10 +2352,10 @@ async function wp12Frames(x) {
     kept('tile to the player');
     const pl = await sweep('player', ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar']);
     assert.ok(pl.size >= 8, 'the overlay');
-    // driving: podcast mode, its big controls and the bar (the knob seeks there: so it comes last)
+    // driving: the same controls remain reachable
     speed(50 * 64); await sleep(300); await settle(); await sleep(10); await settle();
-    kept('player to podcast mode');
-    await sweep('podcast mode', ['ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:close', 'ov:bar']);
+    kept('player while driving');
+    await sweep('player while driving', ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar']);
     speed(0); await sleep(300); await settle();
     await tilt('W');
     assert.ok(here().endsWith(':' + vid('HOMEB', 2)), 'pushed left: back on the tile: ' + here());
@@ -2476,12 +2402,6 @@ async function wp12Frames(x) {
     await tilt('W');
     assert.ok(keys().indexOf('health:run') >= 0 && keys().indexOf('logs:send') < 0, 'logs pushed left: back to the health check: ' + keys());
     kept('logs left');
-    hu.ctx.settings.set('video_driving', true); await sleep(50); await settle(); await sleep(10); await settle();
-    assert.strictEqual(here(), 'risk:cancel', 'the disclaimer: the controller on Cancel, never I agree');
-    await sweep('Video while driving', ['risk:ok', 'risk:cancel']);
-    await tilt('W');
-    assert.strictEqual(hu.ctx.settings.get('video_driving'), false, 'pushed left: as Cancel, the setting off');
-    kept('disclaimer left');
     // (the clock warning shows once a session: its controller checks are in the wrong-clock block above)
-    console.log('ok   WP12 controller: every target of Home, Subs, a channel, Later, Playlists, a playlist, History, Search, health, logs, the disclaimer, the player and podcast mode reached by turning; focus kept on every page change; pushed left goes back');
+    console.log('ok   WP12 controller: every target of Home, Subs, a channel, Later, Playlists, a playlist, History, Search, health, logs and the player reached by turning; focus kept on every page change; pushed left goes back');
 }

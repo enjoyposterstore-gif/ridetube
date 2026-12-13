@@ -1,6 +1,6 @@
 {
   "RideTube search": "RideTube 검색",
-  "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the jap-ridetube-d tool.": "차에서 보는 동영상: 비공식 YouTube 클라이언트입니다. 차에서 로그인하면 홈, 구독, 나중에 볼 동영상, 시청 기록, 재생목록을 보고, 검색·채널·챕터를 쓸 수 있습니다. 소리는 차의 미디어 플레이어로 나오고, 화면은 주차 중에만 나옵니다(주행 중에는 팟캐스트 화면). jap-ridetube-d 도구가 필요합니다.",
+  "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, video on the player screen. Needs the jap-ridetube-d tool.": "차에서 보는 동영상: 비공식 YouTube 클라이언트입니다. 차에서 로그인하면 홈, 구독, 나중에 볼 동영상, 시청 기록, 재생목록을 보고, 검색·채널·챕터를 쓸 수 있습니다. 소리는 차의 미디어 플레이어로 나오고, 영상은 플레이어 화면에 나옵니다. jap-ridetube-d 도구가 필요합니다.",
   "Play": "재생",
   "Pause": "일시정지",
   "-10 s": "-10초",

@@ -11,7 +11,7 @@ RideTube 是 BMW iDrive 7（MGU）上的非官方 YouTube 客户端。登录后�
 1. 在 MGU Store 添加 `JustAnotherPU/ridetube` 的 Releases 来源。从 0.4.0 起该来源自带 `jap-node22`，不必再添加 `JustAnotherPU/mgu-apps`。
 2. 连接车机 Internet Uplink，再从商店安装 RideTube。由商店解析播放器服务、渲染器和 Node.js 依赖。
 3. 打开「首页」，用手机扫描车机二维码并输入屏幕上的登录码。授权保存在车机，应用不会读取手机输入的密码。
-4. 从「搜索」「订阅」或「稍后观看」选择视频。默认停车时显示画面，行驶中切换为播客界面并继续播放声音。
+4. 从「搜索」「订阅」或「稍后观看」选择视频。播放器在前台时会持续请求显示画面，实际显示取决于 iDrive 的支持。
 
 以上是上游发行版的安装方式。简中源码构建命令见下方。
 

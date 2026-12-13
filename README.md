@@ -24,8 +24,7 @@ An experimental, unofficial video client for the MGU.
 > [!WARNING]
 > **Experimental and unofficial.** RideTube is an unofficial client for YouTube. It is not affiliated with,
 > endorsed by or sponsored by Google or YouTube. Use it at your own risk. You are responsible for following
-> YouTube's Terms of Service and the laws of your country, and for using it safely: by default the picture
-> shows only while the car is parked.
+> YouTube's Terms of Service and the laws of your country, and for using it safely.
 
 RideTube plays videos on the BMW iDrive 7 head unit (MGU). Everything runs on the car, over the car's own internet connection. It shows in English, French, Dutch, German, Spanish, Italian, Portuguese, Russian, Simplified Chinese or Korean. Chinese translation by 小白151 (JackieZ123430); the [Chinese guide](README.zh-CN.md) covers setup, playback settings and font coverage.
 
@@ -42,7 +41,7 @@ RideTube plays videos on the BMW iDrive 7 head unit (MGU). Everything runs on th
 | Up next | The first related video plays after a 5 s countdown; the steering wheel's next button skips ahead |
 | Finding videos | Search, channel pages, chapters, quality, fill or fit |
 | SponsorBlock | Skips sponsor, self-promotion and intro segments |
-| Driving | A podcast view replaces the picture; the sound plays on through the car |
+| Driving | The player keeps showing video while its screen is open, subject to iDrive support |
 | Streaming | About 2 minutes kept ahead in RAM, so five minutes watched uses about five minutes of data |
 | Downloads | Keep videos on the car and play them with no internet |
 | Send logs, Health check | In the menu; nothing is sent unless you confirm |
@@ -55,6 +54,8 @@ Details: [docs/GUIDE.md](docs/GUIDE.md#features).
 - The car online through the Store's uplink (`mgu-uplink`).
 - Installed for you as requirements, so keep their sources in the Store: from the Store's own source, the renderer `mgu-render` 0.6.11 or newer, `mgu-deploy` 0.7.0 and `mgu-python` 1.0.2; from the Store's default `cauliflowermossgrape/idrive7-apps` source, the controller gate `mgu-inputgate` 1.0.0.
 
+
+> This fork is branded **YouTube MGU**. For its change log, build and publication status, see [the fork documentation](docs/YOUTUBE-MGU.md).
 
 ## Install
 
@@ -69,7 +70,6 @@ Optional Full-width touch and `jap-node22`: [install notes](docs/GUIDE.md#instal
 | Setting | Values |
 | --- | --- |
 | Language | Auto (the car's language) or one of the languages above |
-| Video while driving | Off by default. Read the [conditions and disclaimer](docs/GUIDE.md#settings) first |
 | Fill the screen | Off by default (black bars); on crops the picture |
 | Video quality | Auto (720p on Wi-Fi, 480p on phone data), 720p, 480p or 360p |
 | Show members-only videos | Off by default |

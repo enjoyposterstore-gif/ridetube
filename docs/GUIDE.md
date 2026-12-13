@@ -14,8 +14,7 @@ the car, over the car's own internet connection:
 - Search, channel pages, chapters, the video quality and fill or fit for the picture.
 - Skip segments from [SponsorBlock](https://sponsor.ajay.app) (sponsors, self-promotion, intros and similar).
 - The sound plays through the car's own media player.
-- While driving, the picture is replaced by a podcast view (title, progress, controls) and the sound plays on.
-  The picture comes back when the car is parked again.
+- RideTube requests video while its player is on screen, regardless of the speed reading. Display while driving depends on iDrive support.
 - Videos stream. The head unit fetches about 2 minutes ahead of where you are, keeps that part in RAM (a few
   tens of MB at most) and drops what you have watched, so stopping after five minutes uses about five minutes of
   data. A far seek, forward or back, usually starts playing in a second or two.
@@ -46,11 +45,6 @@ keeps out of that strip. Health check's width row says which one you have.
 - **Language**: Auto (follows the car's language when RideTube has it, else English), English, Français,
   Nederlands, Deutsch, Español, Italiano, Português, Русский, 中文 or 한국어. YouTube's language and country follow the car's iDrive language setting (on Auto; the
   country always), so feeds and search match what the car is set to.
-- **Video while driving**: off by default. Leave it off unless the car is coded for video in motion and only
-  passengers can see the screen. Switched on, it first shows a disclaimer and counts only once you press I agree;
-  Cancel turns it off again. You use it at your own risk: RideTube's authors are not responsible for any misuse,
-  accident, fine or damage. It takes effect only once switched on while the car is parked: pressed while driving,
-  the picture stays off until the next stop.
 - **Fill the screen**: off by default (black bars); on, the picture is cropped to fill the screen.
 - **Video quality**: auto (720p on Wi-Fi, 480p on phone data), 720p, 480p or 360p.
 - **Show members-only videos**: off by default. A channel can also be hidden from its page.
@@ -59,7 +53,7 @@ keeps out of that strip. Health check's width row says which one you have.
 - **Parked: pause when the 12 V battery is under** 60, 65 (default) or 70 %, or never.
 - **Sign in** / **Sign out** in the app's menu.
 
-The parked check reads the car's speed. A reading older than 5 seconds counts as driving.
+The keyboard and 12 V battery guard use the parked check. A reading older than 5 seconds counts as driving.
 
 ## Known limits
 
@@ -95,7 +89,7 @@ The parked check reads the car's speed. A reading older than 5 seconds counts as
 |---|---|
 | ![Home](media/home.png) | ![Player](media/player.png) |
 | Home: your shelves, Continue watching first | The player, with chapters on the progress bar |
-| ![Podcast mode while driving](media/driving.png) | ![Sign in](media/signin.png) |
-| While driving: the sound plays on, no picture | Sign in with a code on your phone |
+| ![Sign in](media/signin.png) | |
+| Sign in with a code on your phone | |
 
 Rendered on a computer with demo data (Blender open movie titles), not photographed in a car.
