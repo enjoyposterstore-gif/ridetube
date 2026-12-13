@@ -172,9 +172,10 @@ mgu.run({
         }
         let remote = null;   // the phone remote page (cap remote; below, with the other pages)
         ctl.on('up', () => { model.setConnected(true); changed(); });
-        ctl.on('down', () => { model.setConnected(false); if (remote) remote.down(); changed(); });
+        ctl.on('down', () => { lesson = null; model.setConnected(false); if (remote) remote.down(); changed(); });
         ctl.on('msg', (m) => {
             model.onMsg(m);
+            if (m.ev === 'learn' && lesson && lesson.id === m.id && lesson.start === m.start) { lesson = m; dirty = true; }
             if (m.ev === 'hello') model.loop(repeatOn());   // Repeat holds per connection on the service: said again on each hello
             if (remote) remote.onMsg(m);
             if (m.ev === 'error') log.warn('jap-ridetube-d: ' + m.msg);
@@ -767,11 +768,12 @@ mgu.run({
         // shown in the player. paneTop: the first line shown; paneBody: its text's
         // place in the last frame (overlay px), paneDrag: a finger scrolling it. Nothing paid is asked by itself: a
         // summary on the user's Gemini key only when its question is tapped
+        let lesson = null;
         let paneMode = null, paneTop = 0, paneBody = null, paneDrag = null;
-        const canPane = (m) => (m === 'ask' ? model.can('ask') || model.can('summary') : model.can('comments'));
+        const canPane = (m) => (m === 'learn' || (m === 'ask' ? model.can('ask') || model.can('summary') : model.can('comments')));
         const paneShown = () => !!paneMode && mode === 'player' && !!model.id && canPane(paneMode);
-        function togglePane(m) { paneMode = paneMode === m ? null : m; paneTop = 0; }
-        let ovUntil = 0, qrUntil = 0, qrAt = 0;   // qrUntil: the On phone QR card shows until then; qrAt: the time it links to
+        function togglePane(m) { if (m === 'learn') lesson = null; paneMode = paneMode === m ? null : m; paneTop = 0; }
+        let ovUntil = 0;
         function wake() { ovUntil = Date.now() + OVERLAY_MS; dirty = true; kick(); }
         // the overlay's -10 s / +10 s (#18): a tap (finger or controller press) seeks 10 s; held SKIP_HOLD_MS the
         // button turns into previous / next video, and letting go takes it. skipHold: {dir, armed, t} while held
@@ -798,7 +800,7 @@ mgu.run({
         };
         // it stays while there is no moving picture to look at
         const pinned = () => model.state !== 'playing' || !videoShown || !!askSeg() || !!scrub || !!model.resumedNow(Date.now()) || !!paneBody;   // (paneBody: the pane drawn in the last frame)
-        const overlay = () => pinned() || Date.now() < ovUntil || Date.now() < qrUntil;
+        const overlay = () => pinned() || Date.now() < ovUntil || paneMode === 'learn';
         // a tap beside the controls (no target): hides them
         if (ctx.onTap) ctx.onTap(() => { if (mode === 'player' && !pinned() && overlay()) { ovUntil = 0; dirty = true; } });
         // the controller pushed left in the player: back to the list it came from; pushed left at a channel's
@@ -950,6 +952,7 @@ mgu.run({
             const n = items.length, pitch = cv.own ? bottom / n : Math.min(100, (bottom - 156) / (n - 1));
             items.forEach(([m, name, glyph], i) => {
                 const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : C.bg, c = on ? '#ffffff' : C.dim;
+                if (cv.own && focusKey === 'rail:' + m) cv.strokeRoundRect(14 + RX, cy - Math.min(42, pitch / 2), 98, Math.min(84, pitch), 16, 3, '#ffffff');
                 if (on) { cv.roundRect(18 + RX, cy - 38, 90, 84, 16, bg); cv.roundRect(18 + RX, cy - 14, 5, 28, 2.5, C.red); }
                 glyph(cv, cx, cy - 8, c, bg);
                 cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
@@ -981,7 +984,7 @@ mgu.run({
                 cv.roundRect(x + TW - 8 - lw, y + TH - 36, lw, 28, 6, '#cc0000');     // YouTube's live red
                 cv.text(lt, x + TW - 16, y + TH - 15, 20, '#ffffff', { literal: true, font: 'bold', align: 'right' });
             }
-            if (r.duration_s > 0) {
+            if (!r.live && r.duration_s > 0) {
                 const d = clock(r.duration_s * 1000), dw = cv.textWidth(d, 20, LITB) + 16;
                 cv.roundRect(x + TW - 8 - dw, y + TH - 36, dw, 28, 6, '#000000cc');
                 cv.text(d, x + TW - 16, y + TH - 15, 20, '#ffffff', { literal: true, font: 'bold', align: 'right' });
@@ -1302,23 +1305,26 @@ mgu.run({
                 return;
             }
             if (a.state !== 'code' || !a.code) return say(cv, translate('Getting a sign-in code...'));
-            let url = /^https:\/\//.test(a.url || '') ? a.url : SIGNIN_URL, q;
-            try { q = QR.encode(url); } catch (e) { url = SIGNIN_URL; q = QR.encode(url); }   // longer than a version 4 code holds
-            const code = { literal: true, font: 'bold', spacing: 6 }, cwid = cv.textWidth(a.code, 54, code), hint = translate('Scan the code, or go to ') + url.replace(/^https:\/\/(www\.)?/, '');
-            const side = (q.length + 8) * 8, textW = Math.max(cwid + 56, cv.textWidth(hint, 26, LIT), 88 + cv.textWidth(translate('Sign in'), 44, LITB), 560);
+            const url = /^https:\/\//.test(a.url || '') ? a.url : SIGNIN_URL;
+            let q;
+            try { q = QR.encode(url); } catch (e) { q = null; }   // longer than a version 4 code holds
+            const code = { literal: true, font: 'bold', spacing: 6 }, cwid = cv.textWidth(a.code, 54, code), hint = (q ? translate('Scan the code, or go to ') : '') + url.replace(/^https:\/\//, '');
+            const side = q ? (q.length + 8) * 8 : 0, textW = Math.max(cwid + 56, cv.textWidth(hint, 26, LIT), 88 + cv.textWidth(translate('Sign in'), 44, LITB), 560);
             const cw = Math.min(1400, 44 + side + 80 + textW + 64), ch = 444, cx = Math.round(MID - cw / 2), cy = TOP + Math.max(14, Math.round((H + (cv.own ? cv.extra : 0) - TOP - ch) / 2)), dy = cy - 58;
             cv.roundRect(cx, cy, cw, ch, 24, C.card);
             const qx = cx + 44, qy = cy + Math.round((ch - side) / 2);
-            cv.roundRect(qx - 6, qy - 6, side + 12, side + 12, 18, '#ffffff');
-            QR.draw(cv, url, qx, qy, 8);
+            if (q) {
+                cv.roundRect(qx - 6, qy - 6, side + 12, side + 12, 18, '#ffffff');
+                QR.draw(cv, url, qx, qy, 8);
+            }
             const tx = qx + side + 80;
             logo(cv, tx + 34, 128 + dy, 68);
             cv.text(translate('Sign in'), tx + 88, 144 + dy, 44, '#ffffff', LITB);
-            cv.text(translate('Enter this code on your phone'), tx, 214 + dy, 30, C.dim, LIT);
-            cv.roundRect(tx, 238 + dy, cwid + 56, 96, 16, C.bg);
-            cv.text(a.code, tx + 28, 308 + dy, 54, '#ffffff', code);
-            cv.text(hint, tx, 392 + dy, 26, C.dim, LIT);
-            cv.text(translate('The account stays on the car; this app never sees a password'), tx, 440 + dy, 20, '#717171', LIT);
+            cv.text(hint, tx, 206 + dy, 26, '#ffffff', LIT);
+            cv.text(translate('Enter this code on your phone'), tx, 262 + dy, 30, C.dim, LIT);
+            cv.roundRect(tx, 286 + dy, cwid + 56, 96, 16, C.bg);
+            cv.text(a.code, tx + 28, 355 + dy, 54, '#ffffff', code);
+            cv.text(translate('The account stays on the car; this app never sees a password'), tx, 430 + dy, 20, C.dim, LIT);
         }
         // Send logs to the developer: the question (Send / Cancel), Sending..., the code, or why not
         function drawLogs(cv) {
@@ -1433,10 +1439,10 @@ mgu.run({
          * the page's px (dx, dy). Hidden, the same keys cover the whole screen and only show it again (the
          * controller stays on its key, so a turn or a press wakes it; a tap anywhere too).
          */
-        const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:qr', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'];
+        const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'];
         const ovKeys = () => {
             const k = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id)));
-            const q = k.indexOf('ov:qr');
+            const q = k.indexOf('ov:learn');
             return model.can('download') && model.id ? k.slice(0, q).concat('ov:dl', k.slice(q)) : k;
         };
         // a play failed with no internet while downloads are on the car: where they are
@@ -1481,7 +1487,7 @@ mgu.run({
             // way), the first press asks "Press again to remove" for 5 s (as Sign out), the second removes it
             let tright = SW - 64;
             if (model.id && model.can('download')) {
-                const sv = model.saved(model.id), dlx = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 70;
+                const sv = model.saved(model.id), dlx = SW - 150 - 42 - cv.textWidth('Learn English', 24, LIT) - 70;
                 const armed = !!removeArmed && removeArmed.id === model.id && !!sv && !sv.error;
                 const label = armed ? translate('Press again to remove') : !sv ? translate('Download') : sv.ready ? translate('Downloaded') : dlText(sv);
                 ctl('ov:dl', dlx, by, 30, () => {
@@ -1499,7 +1505,7 @@ mgu.run({
                 tright = dlx - 42 - lw - 24;
             }
             // left of them, Comments and Ask (the side pane's two modes), each pink while its pane is open
-            if (!model.can('download')) tright = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 24;
+            if (!model.can('download')) tright = SW - 150 - 42 - cv.textWidth('Learn English', 24, LIT) - 24;
             [['comments', 'ov:notes', 'Comments', (k, nx) => {
                 cv.strokeRoundRect(nx - 15, by - 14, 30, 22, 6, 3, k);
                 cv.polyline([[nx - 6, by + 8], [nx - 9, by + 16], [nx + 2, by + 8]], 3, k);
@@ -1514,29 +1520,13 @@ mgu.run({
             });
             if (model.title) cv.text(fit(cv, model.title, 30, Math.min(SW - LX - 160, tright - LX - 96), LITB), LX + 96, by - 4, 30, '#ffffff', LITB);
             if (ch) cv.text(fit(cv, ch, 22, Math.min(SW - LX - 300, tright - LX - 96), LIT), LX + 96, by + 30, 22, '#cccccc', LIT);
-            // top right, On phone: a QR code of the video's public link at this second
             if (model.id) {
                 const px = SW - 150;
-                ctl('ov:qr', px, by, 30, () => { qrUntil = qrUntil > Date.now() ? 0 : Date.now() + 30000; qrAt = model.elapsed; }, (c) => {
-                    cv.strokeRoundRect(px - 10, by - 17, 20, 34, 4, 3, c); cv.fillRect(px - 4, by + 10, 8, 3, c);
-                });
-                cv.text(translate('On phone'), px - 42, by + 9, 24, '#ffffff', Object.assign({}, LIT, { align: 'right' }));
+                ctl('ov:learn', px, by, 30, () => togglePane('learn'), (c) => cv.text('EN', px, by + 8, 23, c, { literal: true, align: 'center', font: 'bold' }));
+                cv.text('Learn English', px - 42, by + 9, 24, paneMode === 'learn' ? C.red : '#ffffff', Object.assign({}, LIT, { align: 'right' }));
             }
             // laid out from the right, so declared out of order: the knob goes through them as they read, left to right
             cv.targets.splice(topAt, Infinity, ...cv.targets.slice(topAt).sort((p, q) => p.x - q.x));
-            if (model.id && qrUntil > Date.now()) {
-                const url = 'https://youtu.be/' + model.id + (qrAt > 5000 ? '?t=' + Math.floor(qrAt / 1000) : ''), mod = 8;   // a fixed code while it is scanned
-                const n = QR.encode(url).length, side = (n + 8) * mod, cw = side + 520, chh = side + 60, qx0 = cx - cw / 2, qy0 = cy - chh / 2;
-                cv.roundRect(qx0, qy0, cw, chh, 24, '#212121f2');
-                cv.roundRect(qx0 + 30 - 6, qy0 + 30 - 6, side + 12, side + 12, 18, '#ffffff');
-                QR.draw(cv, url, qx0 + 30, qy0 + 30, mod);
-                cv.text(translate('Continue on your phone'), qx0 + side + 80, qy0 + chh / 2 - 20, 34, '#ffffff', LITB);
-                cv.text(translate('Scan with the camera to go on from ') + clock(qrAt), qx0 + side + 80, qy0 + chh / 2 + 24, 22, '#cccccc', LIT);
-                tg(qx0, qy0, cw, chh, () => { qrUntil = 0; wake(); }, 'ov:qrcard', 24);
-                cv.xf();
-                hmiIcons(cv);
-                return;
-            }
             // middle left, Close: the video ends and the list shows again (mirrors Quality / Zoom on the right)
             if (act) {
                 const kx = LX + (pane ? 100 : 150);
@@ -1663,17 +1653,35 @@ mgu.run({
         }   // keyArmed: Remove key pressed once (its timer)
         function drawPane(cv, x0, w, SH, tg, run, s) {
             const id = model.id, ask = paneMode === 'ask';
-            if (!ask) model.loadNotes(id, 'comments');
-            else if (model.auth.state === 'signed_in') model.loadAsk(id);   // (free: YouTube's own suggested questions)
+            if (paneMode === 'comments') model.loadNotes(id, 'comments');
+            else if (ask && model.auth.state === 'signed_in') model.loadAsk(id);   // (free: YouTube's own suggested questions)
             const a = ask && model.ask && model.ask.id === id ? model.ask : null, cm = !ask && model.notes && model.notes.id === id ? model.notes.comments : null;
             cv.fillRect(x0, 0, w, SH, '#0f0f0ff4');
-            const head = ask ? (a && a.title) || 'Gemini' : translate('Comments') + (cm && cm.count ? '  ' + cm.count : '');
+            const head = paneMode === 'learn' ? 'Learn English' : ask ? (a && a.title) || 'Gemini' : translate('Comments') + (cm && cm.count ? '  ' + cm.count : '');
             const hl = paragraph(cv, head, 24, w - 130).slice(0, 2);
             hl.forEach((t, i) => cv.text(fit(cv, t, 24, w - 130, LIT), x0 + 24, (hl.length > 1 ? 42 : 58) + i * 32, 24, '#ffffff', LITB));
             const kx = x0 + w - 50, kf = focusKey === 'ov:pclose';
             cv.circle(kx, 50, 26, kf ? '#ffffff' : C.ph);
             xGlyph(cv, kx, 50, 11, kf ? '#0f0f0f' : '#ffffff');
             tg(kx - 32, 18, 64, 64, run(() => togglePane(paneMode)), 'ov:pclose', 32);
+            if (paneMode === 'learn') {
+                paneBody = null;
+                const at = shownAt(), start = Math.floor(at / 30000) * 30000;
+                if (model.can('learn') && (!lesson || lesson.id !== id || lesson.start !== start)) {
+                    lesson = { id, start };
+                    ctl.send({ cmd: 'learn', id, start });
+                }
+                const line = (rows) => (rows || []).filter((e) => e.start <= at && at < e.end).map((e) => e.text).join(' ');
+                const data = lesson || {};
+                const notices = { no_en: 'Нет английских субтитров', key: 'Для перевода нужен ключ Gemini', translation: 'Перевод Gemini недоступен', load: 'Не удалось загрузить субтитры' };
+                const drawText = (text, y, end, color) => paragraph(cv, text, 28, w - 56).slice(0, Math.max(1, Math.floor((end - y) / 36))).forEach((t, i) => cv.text(t, x0 + 28, y + i * 36, 28, color, LIT));
+                const mid = Math.floor(SH / 2);
+                cv.text('EN', x0 + 28, 120, 20, C.dim, LITB);
+                drawText(line(data.english), 164, mid, '#ffffff');
+                cv.text('RU', x0 + 28, mid + 28, 20, C.dim, LITB);
+                drawText(!model.can('learn') ? 'Обновите службу RideTube' : line(data.russian) || notices[data.error] || (data.translating ? 'Перевод Gemini…' : data.english ? '' : 'Загрузка субтитров…'), mid + 72, SH, '#dddddd');
+                return;
+            }
             let y0 = 100;
             const y1 = SH - (ask ? 70 : 16);
             if (!ask) {   // the comments' order, YouTube's two pills (the one shown filled)

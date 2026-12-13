@@ -2613,9 +2613,43 @@ async function main() {
         assert.deepStrictEqual(sent.filter((e) => told.indexOf('"ev":"' + e + '"') < 0), [], 'events sent but not in the README');
     });
 
+    await t('learn: independent tracks, half-open windows, English-only and Gemini fallback', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        const tracks = [{ languageCode: 'en', baseUrl: 'https://www.youtube.com/api/timedtext?lang=en' },
+            { languageCode: 'ru', baseUrl: 'https://www.youtube.com/api/timedtext?lang=ru' }];
+        let translated = 0, key = null, result;
+        service.emit = (event) => { result = event; };
+        service.account = { json: async () => ({ status: 200, j: { playabilityStatus: { status: 'OK' },
+            captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } } } }) };
+        service.geminiKey = () => key;
+        service.opts = { ytRequest: async (method, url) => {
+            if (method === 'POST') {
+                translated++;
+                return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: '["Привет"]' }] } }] }) };
+            }
+            const ru = url.includes('lang=ru');
+            assert.ok(url.includes('fmt=json3'));
+            return { status: 200, body: JSON.stringify({ events: [{ tStartMs: ru ? 900 : 500,
+                dDurationMs: ru ? 2100 : 1500, segs: [{ utf8: ru ? 'Привет' : 'Hello' }] }] }) };
+        } };
+        await service.learn('testvideo01', 0);
+        assert.deepStrictEqual(result.english, [{ start: 500, end: 2000, text: 'Hello' }]);
+        assert.deepStrictEqual(result.russian, [{ start: 900, end: 3000, text: 'Привет' }]);
+        await service.learn('testvideo01', 30000);
+        assert.deepStrictEqual(result.english, []);
+        assert.strictEqual(translated, 0);
+        tracks.pop();
+        await service.learn('testvideo02', 0);
+        assert.strictEqual(result.error, 'key');
+        key = 'fixture';
+        await service.learn('testvideo02', 0);
+        assert.strictEqual(translated, 1);
+        assert.deepStrictEqual(result.russian, [{ start: 500, end: 2000, text: 'Привет' }]);
+    });
+
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });

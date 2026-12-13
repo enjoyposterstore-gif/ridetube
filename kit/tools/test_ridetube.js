@@ -469,7 +469,7 @@ async function appFrames() {
         assert.deepStrictEqual(bar(), [], 'no bar where the kit runs the screen');
         assert.ok(pl.extra > 0, 'so the page reaches the screen bottom: extra ' + pl.extra);
         assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the player: the video over the whole screen at once');
-        assert.deepStrictEqual(keys(), ['ov:back', 'ov:qr', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'], 'the overlay controls');
+        assert.deepStrictEqual(keys(), ['ov:back', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'], 'the overlay controls');
         {   // Repeat sits between Close and -10 s, apart from both
             const r = (k) => disp.pageTargets.find((t) => t.key === k), apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
             assert.ok(apart(r('ov:repeat'), r('ov:close')) && apart(r('ov:repeat'), r('ov:rw')), 'Repeat clear of Close and -10 s');
@@ -484,10 +484,10 @@ async function appFrames() {
         assert.strictEqual(hu.ctx.settings.get('fill'), true);
         hu.ctx.settings.set('quality', 'auto'); hu.ctx.settings.set('fill', false);
         await hu.loopFn();
-        disp.pageTargets.find((t) => t.key === 'ov:qr').run();
+        disp.pageTargets.find((t) => t.key === 'ov:learn').run();
         await hu.loopFn();
-        assert.deepStrictEqual(keys(), ['ov:back', 'ov:qr', 'ov:qrcard'], 'On phone: the QR card over the controls');
-        disp.pageTargets.find((t) => t.key === 'ov:qrcard').run();
+        assert.ok(keys().includes('ov:pclose') && frame().vrect[2] < pl.w, 'Learn English opens beside the video');
+        disp.pageTargets.find((t) => t.key === 'ov:pclose').run();
         await hu.loopFn();
         disp.pageTargets.find((t) => t.key === 'ov:play').run();
         await lastIs(d, { cmd: 'pause' }, 'play / pause on the overlay');
@@ -697,11 +697,11 @@ async function appFrames() {
     assert.ok(texts.indexOf('ABC-DEF-GHIJ') >= 0 && texts.indexOf('Enter this code on your phone') >= 0, texts.join('|'));
     assert.ok(rects.some((r) => r.w === 296 && r.h === 296 && r.c === '#ffffff'), 'the QR code on its white square (29 + 8 modules of 8 px)');
     assert.ok(rects.filter((r) => r.c === '#000000' && r.h === 8).length > 100, 'its dark modules');
-    // a url longer than the QR holds: the fixed sign-in URL instead, never a throw
+    // a url longer than the QR holds: show the exact sign-in URL without QR
     d.send({ ev: 'auth', state: 'code', code: 'ABC-DEF-GHIJ', url: 'https://www.google.com/device?' + 'x'.repeat(80), expires: 1700 });
     await sleep(100);
     await drawn();
-    assert.ok(texts.indexOf('Scan the code, or go to google.com/device') >= 0 && rects.some((r) => r.w === 296 && r.c === '#ffffff'), 'long url: the fixed one');
+    assert.ok(texts.includes('www.google.com/device?' + 'x'.repeat(80)) && !rects.some((r) => r.w === 296 && r.c === '#ffffff'), 'long URL: show the address supplied by Google');
     disp.onTab(1);
     await sleep(100);
     assert.strictEqual(d.cmds('auth').length, 1, 'another feed tab: the code shown, not asked again');
@@ -940,7 +940,7 @@ async function appFrames() {
         // the knob goes through the top bar as it reads, left to right (it went Back, Download, Comments, Ask, On phone)
         const rowOrder = () => { const top = disp.pageTargets.filter((t) => /^ov:/.test(t.key) && t.y + t.h / 2 < 120), ks = top.map((t) => t.key);
             assert.deepStrictEqual(ks, top.slice().sort((p, q) => p.x - q.x).map((t) => t.key), 'the top bar in the knob\'s order: ' + ks); return ks; };
-        assert.deepStrictEqual(rowOrder(), ['ov:back', 'ov:ask', 'ov:notes', 'ov:dl', 'ov:qr']);
+        assert.deepStrictEqual(rowOrder(), ['ov:back', 'ov:ask', 'ov:notes', 'ov:dl', 'ov:learn']);
         at(/^ov:notes$/).run();
         const drawnUntil = async (fn, what) => { for (let k = 0; k < 20 && !fn(); k++) { await sleep(100); await hu.loopFn(); } assert.ok(fn(), what); };
         await drawnUntil(() => d.cmds('comments').length, 'comments asked');
