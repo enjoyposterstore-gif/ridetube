@@ -8,7 +8,7 @@
  * The service has no suggestions, so none are shown here (the HMI menu keeps its fixed ones).
  * The recent searches live in the app's settings (key "recent", at most 10; the HMI menu shows the first ones).
  *
- *   const page = require('./search')({ settings, legacy, model, t, whole, message, moving, type, run, menu, flash, changed, glyphs });
+ *   const page = require('./search')({ settings, legacy, model, t, whole, message, moving, type, run, menu, voice, flash, changed, glyphs });
  *   page.add(q); page.clear(); page.list()       // the recent searches
  *   drawPage(cv, page.sections(shown))           // from main.js's results page
  */
@@ -43,8 +43,10 @@ module.exports = function searchPage(o) {
         const recents = list.map((q, i) => ({ id: '::recent' + i, title: q, glyph: LENS, act: () => o.run(q) }));
         const clr = list.length ? [{ id: '::clear', title: t('Clear recent searches'), glyph: g.X, act: () => { clear(); o.changed(); } }] : [];
         const menu = { id: '::menu', title: t('Menu'), sub: t('Account, settings, logs'), glyph: g.ALL, act: o.menu };
-        const voice = o.voice && model.can('voice') ? [{ id: '::voice', title: t('Voice search'),
-            sub: t('Use the microphone on your phone'), glyph: g.MIC, act: o.voice }] : [];
+        // (service 0.5.18, cap voice_car: the car's own microphone; an older one: the phone's, through the remote page)
+        const car = !!o.voice && model.can('voice_car');
+        const voice = o.voice && (car || model.can('voice')) ? [{ id: '::voice', title: t('Voice search'),
+            sub: car ? t('Speak into the car microphone') : t('Use the microphone on your phone'), glyph: g.MIC, act: o.voice }] : [];
         const out = [{ title: t('Search'), items: [type, menu].concat(voice, recents, clr), chan: true }];
         // the last search: its results, or a line saying what became of it (no row of tiles under it)
         const q = model.q;

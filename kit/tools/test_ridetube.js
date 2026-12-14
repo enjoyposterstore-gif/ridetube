@@ -469,7 +469,11 @@ async function appFrames() {
         assert.deepStrictEqual(bar(), [], 'no bar where the kit runs the screen');
         assert.ok(pl.extra > 0, 'so the page reaches the screen bottom: extra ' + pl.extra);
         assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the player: the video over the whole screen at once');
-        assert.deepStrictEqual(keys(), ['ov:back', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'], 'the overlay controls');
+        assert.deepStrictEqual(keys(), ['ov:back', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:audio', 'ov:bar'], 'the overlay controls');
+        {   // Quality, zoom and Audio only (0.7.7) side by side on the right, apart
+            const r = (k) => disp.pageTargets.find((t) => t.key === k), apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x;
+            assert.ok(apart(r('ov:ff'), r('ov:q')) && apart(r('ov:q'), r('ov:zoom')) && apart(r('ov:zoom'), r('ov:audio')), '+10 s, Quality, zoom, Audio only apart');
+        }
         {   // Repeat sits between Close and -10 s, apart from both
             const r = (k) => disp.pageTargets.find((t) => t.key === k), apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
             assert.ok(apart(r('ov:repeat'), r('ov:close')) && apart(r('ov:repeat'), r('ov:rw')), 'Repeat clear of Close and -10 s');
@@ -483,6 +487,12 @@ async function appFrames() {
         await lastIs(d, { cmd: 'fill', on: true }, 'Zoom: fill the screen');
         assert.strictEqual(hu.ctx.settings.get('fill'), true);
         hu.ctx.settings.set('quality', 'auto'); hu.ctx.settings.set('fill', false);
+        await hu.loopFn();
+        // Audio only (0.7.7): no picture asked while on, the sound plays on; pressed again, the picture again
+        disp.pageTargets.find((t) => t.key === 'ov:audio').run();
+        await lastIs(d, { cmd: 'video', on: false }, 'Audio only: the picture off');
+        disp.pageTargets.find((t) => t.key === 'ov:audio').run();
+        await lastIs(d, { cmd: 'video', on: true }, 'Audio only off: the picture again');
         await hu.loopFn();
         disp.pageTargets.find((t) => t.key === 'ov:learn').run();
         await hu.loopFn();
@@ -545,7 +555,7 @@ async function appFrames() {
         await sleep(600);
         assert.strictEqual(d.cmds('seek').length, nS, 'a single tap on the left: no seek');
         await at50();
-        const Z = ovPt(SW - 150, SH / 2 - 6);                // the Zoom control (right third)
+        const Z = ovPt(SW - 250, SH / 2 - 6);                // the Zoom control (right third; 0.7.7: Audio only right of it)
         nS = d.cmds('seek').length;
         tap(Z); await hu.loopFn(); tap(Z);
         await sleep(500);
@@ -578,7 +588,7 @@ async function appFrames() {
         disp.onTap(800, 300);
         await hu.loopFn();
         const hid = disp.pageTargets;
-        assert.ok(hid.length === 10 && hid.every((t) => t.w > 1000 && t.h > 500), 'a tap beside them: hidden, each key the whole screen');
+        assert.ok(hid.length === 11 && hid.every((t) => t.w > 1000 && t.h > 500), 'a tap beside them: hidden, each key the whole screen (0.7.7: Audio only too)');
         assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the video stays whole');
         const pauses = d.cmds('pause').length;
         hid.find((t) => t.key === 'ov:play').run();       // (as the controller pressed on its key, or a tap)
@@ -1432,6 +1442,79 @@ async function appFrames() {
         assert.ok(texts.includes('Верно 1 из 1'), 'quiz score');
         assert.strictEqual(JSON.parse(fs.readFileSync(path.join(hu.ctx.dataDir, 'english-dictionary.json')))[0].known, true);
         console.log('ok   dictionary: select a subtitle word, save translation and open English');
+    }
+    if (own) {
+        // 0.7.7: the phone bridge (cap bridge, service 0.5.18) and voice search on the car's own microphone (cap voice_car)
+        const nB = d.cmds('bridge').length;
+        d.send({ ev: 'hello', service: '0.5.18', caps: ['remote', 'voice', 'bridge', 'voice_car', 'loop'] });
+        await until(() => d.cmds('bridge').length > nB, 2000, 'hello with cap bridge: the setting told');
+        assert.deepStrictEqual(d.cmds('bridge').slice(-1)[0], { cmd: 'bridge', on: true }, 'Phone control over the internet: on by default');
+        d.send({ ev: 'bridge', on: true, online: true, phones: 1, url: 'https://crmka.ecom-course.online/tools/mgu-youtube/' });
+        await until(() => d.cmds('bridge_state').length, 2000, 'the app\'s part of the state sent');
+        const s0 = d.cmds('bridge_state').slice(-1)[0].s;
+        assert.ok(s0.screen && typeof s0.screen.mode === 'string' && s0.opts && s0.opts.quality && Array.isArray(s0.queue), 'screen, queue, switches: ' + JSON.stringify(s0));
+        // a video picked on the phone plays here, the phone's list after it
+        const items = ['PHONEVID001', 'PHONEVID002', 'PHONEVID003'].map((id) => ({ id, title: 'T ' + id, channel: 'C' }));
+        d.send({ ev: 'bridge_do', do: 'play', id: 'PHONEVID001', items });
+        await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'PHONEVID001', 2000, 'played from the phone');
+        assert.deepStrictEqual(d.cmds('play').slice(-1)[0].next.map((x) => x.id), ['PHONEVID002', 'PHONEVID003'], 'the list after it plays next');
+        d.send({ ev: 'state', state: 'playing', id: 'PHONEVID001', title: 'T PHONEVID001' });
+        d.send({ ev: 'time', elapsed: 1000, total: 100000 });
+        await sleep(100); await drawn();
+        await until(() => d.cmds('bridge_state').slice(-1)[0].s.queue.length === 2, 2000, 'the phone sees what plays next');
+        d.send({ ev: 'bridge_do', do: 'pause' });
+        await lastIs(d, { cmd: 'pause' }, 'paused from the phone');
+        d.send({ ev: 'bridge_do', do: 'audio_only', on: true });
+        await lastIs(d, { cmd: 'video', on: false }, 'Audio only from the phone: no picture asked');
+        await until(() => d.cmds('bridge_state').slice(-1)[0].s.opts.audio_only === true, 2000, 'the phone sees Audio only');
+        d.send({ ev: 'bridge_do', do: 'audio_only', on: false });
+        await lastIs(d, { cmd: 'video', on: true }, 'the picture again');
+        d.send({ ev: 'bridge_do', do: 'next' });
+        await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'PHONEVID002', 2000, 'Next from the phone');
+        d.send({ ev: 'bridge_do', do: 'nonsense' });
+        hu.ctx.settings.set('phone_bridge', false);
+        await lastIs(d, { cmd: 'bridge', on: false }, 'the setting off: told at once');
+        hu.ctx.settings.set('phone_bridge', true);
+        await lastIs(d, { cmd: 'bridge', on: true }, 'and on again');
+        // the Search page's Voice search: the car's microphone; the words heard are searched
+        d.send({ ev: 'state', state: 'idle' });
+        hu.handlers.BTN_RESULTS();
+        await sleep(100); await drawn();
+        const vt = disp.pageTargets.find((t) => /::voice$/.test(t.key));
+        assert.ok(vt, 'the Voice search tile: ' + disp.pageTargets.map((t) => t.key).join(' '));
+        assert.ok(texts.indexOf('Speak into the car microphone') >= 0, 'it says the car\'s microphone');
+        vt.run();
+        await lastIs(d, { cmd: 'voice_listen', lang: 'auto' }, 'the car records');
+        d.send({ ev: 'voice', stage: 'listening' });
+        await sleep(100); await drawn();
+        assert.ok(texts.indexOf('Speak now...') >= 0, 'Speak now... shows');
+        d.send({ ev: 'voice', stage: 'done', text: 'electric cars' });
+        await lastIs(d, { cmd: 'search', q: 'electric cars' }, 'the words heard are searched');
+        d.send({ ev: 'voice', stage: 'error', error: 'key' });
+        await sleep(100); await drawn();
+        assert.ok(texts.some((x) => /Gemini key/.test(x)), 'no Gemini key: says where to paste it');
+        // the phone page: the server's address and its QR code
+        hu.handlers.BTN_REMOTE();
+        await sleep(100); await drawn();
+        assert.ok(texts.indexOf('crmka.ecom-course.online/tools/mgu-youtube/') >= 0 && texts.indexOf('Phone connected') >= 0, 'the phone page: the address, connected: ' + texts.join('|'));
+        assert.ok(disp.pageTargets.some((t) => t.key === 'remote:bridge') && disp.pageTargets.some((t) => t.key === 'remote:toggle'), 'Turn off and the Wi-Fi remote');
+        disp.pageTargets.find((t) => t.key === 'remote:bridge').run();
+        await lastIs(d, { cmd: 'bridge', on: false }, 'Turn off: the setting and the service');
+        assert.strictEqual(hu.ctx.settings.get('phone_bridge'), false);
+        hu.ctx.settings.set('phone_bridge', true);
+        console.log('ok   phone bridge: the setting told, the snapshot, play / pause / next / Audio only from the phone; voice search on the car; the phone page');
+    }
+    if (own) {
+        // 0.7.7: Home, Subscriptions and Watch later kept on the car (feeds.json) after a full answer; gone at sign-out
+        const kept = path.join(hu.ctx.dataDir, 'feeds.json');
+        d.send({ ev: 'auth', state: 'signed_in' });
+        d.send({ ev: 'feed', which: 'home', items: [{ id: 'KEPTVIDEO01', title: 'Kept', channel: 'K', duration_s: 60 }] });
+        await until(() => fs.existsSync(kept), 5000, 'feeds.json written');
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(kept, 'utf8')).home.items.map((x) => x.id), ['KEPTVIDEO01'], 'Home kept');
+        assert.strictEqual(fs.statSync(kept).mode & 0o777, 0o600, 'only the app reads it');
+        d.send({ ev: 'auth', state: 'signed_out' });
+        await until(() => !fs.existsSync(kept), 2000, 'signed out: feeds.json gone');
+        console.log('ok   feeds kept on the car after a full answer, gone at sign-out');
     }
     Recorder.prototype.text = ot; Recorder.prototype.fillRect = of;
     d.server.close();
@@ -2412,12 +2495,12 @@ async function wp12Frames(x) {
     d.send({ ev: 'state', state: 'playing', id: vid('HOMEB', 2), title: 'HOMEB 2' }); d.send({ ev: 'time', elapsed: 1000, total: 60000 });
     await sleep(300); await settle(); await sleep(10); await settle();
     kept('tile to the player');
-    const pl = await sweep('player', ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar']);
+    const pl = await sweep('player', ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:audio', 'ov:bar']);
     assert.ok(pl.size >= 8, 'the overlay');
     // driving: the same controls remain reachable
     speed(50 * 64); await sleep(300); await settle(); await sleep(10); await settle();
     kept('player while driving');
-    await sweep('player while driving', ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar']);
+    await sweep('player while driving', ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:audio', 'ov:bar']);
     speed(0); await sleep(300); await settle();
     await tilt('W');
     assert.ok(here().endsWith(':' + vid('HOMEB', 2)), 'pushed left: back on the tile: ' + here());

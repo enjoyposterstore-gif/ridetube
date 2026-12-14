@@ -55,7 +55,7 @@ Details: [docs/GUIDE.md](docs/GUIDE.md#features).
 - Installed for you as requirements, so keep their sources in the Store: from the Store's own source, the renderer `mgu-render` 0.6.11 or newer, `mgu-deploy` 0.7.0 and `mgu-python` 1.0.2; from the Store's default `cauliflowermossgrape/idrive7-apps` source, the controller gate `mgu-inputgate` 1.0.0.
 
 
-> This unofficial fork is displayed as **YouTube**. For its change log, build and publication status, see [the fork documentation](docs/YOUTUBE-MGU.md).
+> This unofficial fork is displayed as **YouTube**. It was reworked from the original RideTube 0.7.2 (commit `bf651a0`); every fork version from 0.7.3 on is the rework, not a RideTube release. For its change log, build and publication status, see [the fork documentation](docs/YOUTUBE-MGU.md).
 
 ## Install
 

@@ -2134,6 +2134,15 @@ async function main() {
         assert.strictEqual(VERSION, JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'component.json'), 'utf8')).version);
     });
 
+    await t('every file the service requires is packaged (component.json files): bridge.js went missing once', async () => {
+        const dir = path.join(__dirname, '..'), files = JSON.parse(fs.readFileSync(path.join(dir, 'component.json'), 'utf8')).files.map((f) => f.path);
+        ['ytd.js', 'bridge.js', 'practice.js', 'remote.js', 'health.js', 'proxy.js', 'thumb.js'].forEach((f) => {
+            const src = fs.readFileSync(path.join(dir, f), 'utf8'), re = /require\('\.\/([\w-]+)(?:\.js)?'\)/g;
+            let m;
+            while ((m = re.exec(src))) assert.ok(files.indexOf(m[1] + '.js') >= 0, f + ' requires ./' + m[1] + ', not in component.json');
+        });
+    });
+
     await t('every log line (daemon, Account, Audio) is kept in the ring; send_logs answers on the socket', async () => {
         ['sign-in: ', 'connect {', 'listening on '].forEach((x) => assert.ok(d.ring.some((l) => l.indexOf(x) > 0), x + ' (Account, Audio, the daemon) not in the ring: ' + d.ring.length));
         assert.ok(d.ring.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z /.test(l)) && d.ring.length <= 1500);
@@ -2748,9 +2757,180 @@ async function main() {
         assert.deepStrictEqual(await service.voiceSearch('audio/m4a', 'YQ==', 'ru'), { text: 'уроки английского' });
     });
 
+    await t('learn: captions from yt-dlp\'s own lookup (no PO token needed), an extract run when none is fresh', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-'));
+        const service = Object.create(ytdjs.Daemon.prototype);
+        const logs = [];
+        service.log = (l) => logs.push(l);
+        service.opts = { cacheDir: dir, infoMaxMs: 1500000, ytRequest: null };
+        service.account = { token: async () => null, json: async () => { throw Error('InnerTube must not be asked when yt-dlp has the tracks'); } };
+        const TT = 'https://www.youtube.com/api/timedtext?v=testvideo01&fmt=json3&lang=';
+        const info = { id: 'testvideo01',
+            subtitles: { 'en-GB': [{ ext: 'vtt', url: TT + 'en-GB&x=gb' }], en: [{ ext: 'srv1', url: TT + 'en&x=srv' }, { ext: 'json3', url: TT + 'en&x=own' }], live_chat: [{ ext: 'json', url: 'https://www.youtube.com/live_chat' }] },
+            automatic_captions: { 'en-orig': [{ ext: 'json3', url: TT + 'en&kind=asr' }], ru: [{ ext: 'json3', url: TT + 'en&kind=asr&tlang=ru' }] } };
+        const asked = [];
+        service.opts.ytRequest = async (method, url) => {
+            asked.push(url);
+            const ru = url.includes('tlang=ru');
+            return { status: 200, body: JSON.stringify({ events: [{ tStartMs: 1000, dDurationMs: 2000, segs: [{ utf8: ru ? 'Привет' : 'Hello' }] }] }) };
+        };
+        // none fresh: the service runs yt-dlp's extract (as the prefetch does) and reads what it wrote
+        const jobs = [];
+        service.ytc = () => path.join(dir, 'ytdlp');
+        service.pyzArgs = () => [];
+        service.keepWarm = () => {};
+        service.spawnJob = (job) => {
+            jobs.push(job);
+            const EE = require('events'), { PassThrough } = require('stream');
+            const child = new EE();
+            child.stdout = new PassThrough(); child.stderr = new PassThrough();
+            setImmediate(() => {
+                const out = job[job.length - 1];
+                fs.mkdirSync(path.dirname(out), { recursive: true });
+                fs.writeFileSync(out, JSON.stringify(info));
+                child.stdout.end(); child.stderr.end();
+                child.emit('close', 0);
+            });
+            return child;
+        };
+        const [en, ru] = await service.learnTracks('testvideo01');
+        assert.strictEqual(jobs.length, 1, 'one extract');
+        assert.deepStrictEqual(jobs[0].slice(0, 1), ['extract']);
+        assert.deepStrictEqual(en, [{ start: 1000, end: 3000, text: 'Hello' }]);
+        assert.deepStrictEqual(ru, [{ start: 1000, end: 3000, text: 'Привет' }]);
+        assert.ok(asked.some((u) => u.includes('x=own')), 'the video\'s own English track (json3) before the automatic one: ' + asked);
+        // fresh now: no second extract
+        await service.learnTracks('testvideo01');
+        assert.strictEqual(jobs.length, 1, 'the fresh lookup is read again, not extracted again');
+        // the fetch's stream-info.json counts as well (a video playing for longer than the prefetch keeps its file)
+        fs.unlinkSync(service.infoFile('testvideo01'));
+        fs.mkdirSync(path.join(dir, 'testvideo01'));
+        fs.writeFileSync(path.join(dir, 'testvideo01', 'stream-info.json'), JSON.stringify(info));
+        await service.learnTracks('testvideo01');
+        assert.strictEqual(jobs.length, 1, 'stream-info.json read, no extract');
+        // yt-dlp lists no English: the answer is "no English", InnerTube is not asked
+        fs.writeFileSync(path.join(dir, 'testvideo01', 'stream-info.json'), JSON.stringify({ id: 'testvideo01', subtitles: {}, automatic_captions: {} }));
+        const none = await service.learnTracks('testvideo01');
+        assert.deepStrictEqual(none, [[], []]);
+    });
+
+    await t('learn: the watch page\'s player response read whole, the script after it left out', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
+        service.opts = { ytRequest: null };   // (no cacheDir: no yt-dlp lookup, the InnerTube path)
+        service.account = { token: async () => null, json: async () => ({ status: 200, j: { playabilityStatus: { status: 'UNPLAYABLE', reason: 'The page needs to be reloaded.' } } }) };
+        const player = { playabilityStatus: { status: 'OK' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+            { languageCode: 'en', baseUrl: 'https://www.youtube.com/api/timedtext?lang=en&note=%7B%7D%3B' }] } } };
+        // as YouTube serves it: the object, then more script in the same <script>, then another object closing a later one
+        const page = '<script nonce="x">var ytInitialPlayerResponse = ' + JSON.stringify(player) + ';var meta = document.createElement(\'meta\');'
+            + 'if (window.ytcsi) {window.ytcsi.tick("pdr", null, \'\');}</script><script>var ytInitialData = {"a":{"b":"};"}};</script>';
+        service.opts.ytRequest = async (method, url) => {
+            if (url.indexOf('/watch?v=') >= 0) return { status: 200, body: page };
+            return { status: 200, body: JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'From the page' }] }] }) };
+        };
+        const [en] = await service.learnTracks('testvideo01');
+        assert.deepStrictEqual(en, [{ start: 0, end: 1000, text: 'From the page' }]);
+    });
+
+    await t('bridge: key made once, poll from -1, data to the asking phone only, actions to the app, state pushed', async () => {
+        const { Bridge } = require('../bridge.js');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
+        const calls = [], pushes = [], acts = [], toApp = [];
+        let cmds = [[{ seq: 5, pid: 'aaaaaaaaaaaaaaaa', rid: 'rmj4k2x-1', cmd: { do: 'feed', which: 'home' } },   // (the phone page's rid: a token)
+            { seq: 5, pid: 'aaaaaaaaaaaaaaaa', rid: 'bad rid <x>', cmd: { do: 'feed', which: 'subs' } },
+            { seq: 6, pid: 'aaaaaaaaaaaaaaaa', rid: 2, cmd: { do: 'play', id: 'testvideo01', items: [{ id: 'testvideo02', title: 'B', channel: 'C', extra: 1 }, { id: 'bad' }] } },
+            { seq: 7, pid: 'aaaaaaaaaaaaaaaa', rid: 3, cmd: { do: 'rm -rf' } }]];
+        let release;
+        const b = new Bridge({
+            log: () => {}, version: '9.9.9', stateDir: path.join(dir, 'state'), url: 'https://bridge.example/api.php',
+            request: async (method, url, headers, body) => {
+                calls.push([method, url, headers['X-Car-Key']]);
+                if (method === 'POST') { pushes.push(body); return { status: 200, body: '{"ok":true}' }; }
+                const next = cmds.shift();
+                if (!next) await new Promise((r) => { release = r; });
+                return { status: 200, body: JSON.stringify({ cmds: next || [], last: 7, phones: 1 }) };
+            },
+            data: (c, emit) => { emit({ ev: 'feed', which: c.which, items: [{ id: 'testvideo03' }] }); },
+            action: (c) => { acts.push(c); return true; },
+            emitApp: (o) => toApp.push(o), appOn: () => true
+        });
+        b.start();
+        await new Promise((r) => setTimeout(r, 50));
+        const key = JSON.parse(fs.readFileSync(path.join(dir, 'state', 'bridge.json'), 'utf8')).key;
+        assert.match(key, /^[0-9a-f]{32}$/);
+        assert.deepStrictEqual(calls[0], ['GET', 'https://bridge.example/api.php?a=car_poll&since=-1', key]);
+        assert.strictEqual(calls.filter((c) => c[0] === 'GET')[1][1], 'https://bridge.example/api.php?a=car_poll&since=7', 'then from the newest seq');
+        assert.deepStrictEqual(acts, [{ do: 'play', id: 'testvideo01', items: [{ id: 'testvideo02', title: 'B', channel: 'C' }] }], 'checked again on the car; the bad command dropped');
+        b.onEmit({ ev: 'state', state: 'playing', id: 'testvideo01', title: 'A video' });
+        b.onEmit({ ev: 'time', elapsed: 1000, total: 60000 });
+        b.appState({ app: '0.7.7', screen: { mode: 'home', title: 'Home' }, queue: [{ id: 'testvideo02', title: 'B' }], opts: { quality: '720', fill: true }, channel: 'Chan' });
+        await new Promise((r) => setTimeout(r, 1200));
+        const replies = [].concat.apply([], pushes.map((p) => p.replies || []));
+        assert.deepStrictEqual(replies, [{ pid: 'aaaaaaaaaaaaaaaa', rid: 'rmj4k2x-1', data: { ev: 'feed', which: 'home', items: [{ id: 'testvideo03' }] } }], 'the feed to the phone that asked (a rid the server would refuse: not asked)');
+        const st = pushes[pushes.length - 1].state;
+        assert.strictEqual(st.app, '0.7.7');
+        assert.strictEqual(st.player.state, 'playing');
+        assert.strictEqual(st.player.id, 'testvideo01');
+        assert.strictEqual(st.player.channel, 'Chan');
+        assert.ok(st.player.elapsed >= 1000 && st.player.elapsed < 4000, 'elapsed carried on: ' + st.player.elapsed);
+        assert.deepStrictEqual(st.opts, { quality: '720', fill: true, repeat: false, audio_only: false, learn: false, shorts: false, members: false });
+        assert.deepStrictEqual(toApp[toApp.length - 1], { ev: 'bridge', on: true, online: true, phones: 1, url: 'https://crmka.ecom-course.online/tools/mgu-youtube/' });
+        // off: kept, no more polls
+        b.setOn(false);
+        assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state', 'bridge.json'), 'utf8')).on, false);
+        assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state', 'bridge.json'), 'utf8')).key, key, 'the same key');
+        const n = calls.length;
+        if (release) release();
+        await new Promise((r) => setTimeout(r, 50));
+        assert.strictEqual(calls.filter((c) => c[0] === 'GET').length, calls.slice(0, n).filter((c) => c[0] === 'GET').length, 'no poll after off');
+        assert.deepStrictEqual(toApp[toApp.length - 1], { ev: 'bridge', on: false, online: false, phones: 0, url: 'https://crmka.ecom-course.online/tools/mgu-youtube/' });
+        b.close();
+    });
+
+    await t('bridge: a phone\'s feed and search reach the phone, never the app\'s connection', async () => {
+        const d = Object.create(ytdjs.Daemon.prototype);
+        const toApp = [];
+        d.emit = (o) => toApp.push(o);
+        d.log = () => {};
+        d.hl = d.gl = null;
+        d.account = Object.create(ytdjs.Account.prototype);
+        Object.assign(d.account, { gen: 0, feeding: {}, log: () => {}, emit: (o) => toApp.push(o), client: () => ({ clientName: 'TVHTML5' }),
+            token: async () => 'tok', browse: async () => ({ status: 200, j: {} }), json: async () => ({ status: 200, j: {} }) });
+        d.account.feeding.home = new Promise(() => {});   // the app's own request in flight: the phone's must not join it
+        const got = [];
+        await d.bridgeData({ do: 'feed', which: 'home' }, (o) => got.push(o));
+        await d.bridgeData({ do: 'search', q: 'cars' }, (o) => got.push(o));
+        assert.deepStrictEqual(got.map((o) => o.ev), ['feed', 'results']);
+        assert.strictEqual(got[1].q, 'cars');
+        assert.deepStrictEqual(toApp, [], 'nothing to the app');
+        assert.ok(!Object.prototype.hasOwnProperty.call(d, 'emit') || d.emit !== got.push, 'the daemon kept its own emit');
+    });
+
+    await t('voice_listen: paused while it listens, the car\'s microphone, the text, played on after', async () => {
+        const d = Object.create(ytdjs.Daemon.prototype);
+        const said = [], order = [];
+        d.emit = (o) => said.push(o);
+        d.log = () => {};
+        d.geminiKey = () => 'fixture';
+        d.state = 'playing';
+        d.waiting = () => false;
+        d.pause = async () => { order.push('pause'); d.state = 'paused'; };
+        d.resume = async () => { order.push('resume'); d.state = 'playing'; };
+        d.opts = { capture: async () => { order.push('mic'); return { inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }; } };
+        d.voiceSearch = async (mime, data, lang) => { order.push('gemini ' + mime + ' ' + lang); return { text: 'bmw m5 review' }; };
+        await d.voiceListen('ru');
+        assert.deepStrictEqual(order, ['pause', 'mic', 'gemini audio/wav ru', 'resume']);
+        assert.deepStrictEqual(said.map((o) => o.stage), ['listening', 'recognizing', 'done']);
+        assert.strictEqual(said[2].text, 'bmw m5 review');
+        d.geminiKey = () => null;
+        said.length = 0;
+        await d.voiceListen();
+        assert.deepStrictEqual(said, [{ ev: 'voice', stage: 'error', error: 'key' }]);
+    });
+
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });

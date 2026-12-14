@@ -140,7 +140,7 @@ mgu.run({
         model.ytdlpAuto = settings.get('ytdlp_auto') !== false;
         const proxySwitch = followStoreProxy(settings, model);   // the MGU Store's proxy for RideTube too (the address is the Store's)
         model.autoDl = Number(settings.get('auto_download')) || 0;   // (0.6.0) new Subscriptions videos kept on the car, on Wi-Fi
-        settings.onChange((key, value) => { if (key === 'ytdlp_auto') model.setYtdlpAuto(value !== false); proxySwitch(key, value); if (key === 'auto_download') model.setAutoDl(value); });
+        settings.onChange((key, value) => { if (key === 'ytdlp_auto') model.setYtdlpAuto(value !== false); proxySwitch(key, value); if (key === 'auto_download') model.setAutoDl(value); if (key === 'phone_bridge' && bridgeP) bridgeP.setOn(value !== false); });
         let mode = 'home', browse = 'home', dirty = true;   // browse: the list the player goes back to
         // the page's loop (ctx.loop, end of run): input that comes through signals, not the kit, kicks it
         let viewLoop = null;
@@ -225,6 +225,8 @@ mgu.run({
             wordNotice = 'Перевод: ' + word + '…';
         }
         let remote = null;   // the phone remote page (cap remote; below, with the other pages)
+        let bridgeP = null;  // the phone bridge over the owner's server (cap bridge, service 0.5.18; bridge.js, below)
+        let audioOnly = false;   // Audio only (the player's control, the phone): no picture asked, the sound plays on
         ctl.on('up', () => { model.setConnected(true); changed(); });
         ctl.on('down', () => { lesson = null; phrase = null; practice.end(); model.setConnected(false); if (remote) remote.down(); changed(); });
         ctl.on('msg', (m) => {
@@ -237,13 +239,70 @@ mgu.run({
             }
             if (m.ev === 'learn' && lesson && lesson.id === m.id && lesson.start === m.start) { lesson = m; dirty = true; }
             if (m.ev === 'hello') model.loop(repeatOn());   // Repeat holds per connection on the service: said again on each hello
+            if (m.ev === 'hello' && model.can('bridge')) ctl.send({ cmd: 'bridge', on: settings.get('phone_bridge') !== false });
             if (remote) remote.onMsg(m);
+            if (bridgeP) bridgeP.onMsg(m);
+            if (m.ev === 'voice') voiceEv(m);
+            if (m.ev === 'feed') feedsSave(m);
             if (m.ev === 'error') log.warn('jap-ridetube-d: ' + m.msg);
             if (m.ev === 'state') log.info('jap-ridetube-d: ' + m.state + (m.id ? ' ' + m.id : ''));
-            if (m.ev === 'auth') { log.info('jap-ridetube-d: account ' + m.state); if (m.state === 'signed_in') { if (mode === 'signin') show('home'); openFeed(); } }
+            if (m.ev === 'auth') {
+                log.info('jap-ridetube-d: account ' + m.state);
+                if (m.state === 'signed_in') { feedsRestore(); if (mode === 'signin') show('home'); openFeed(); }
+                if (m.state === 'signed_out') feedsForget();
+            }
             changed();
         });
         ctl.connect();
+
+        /* ---------- Home, Subscriptions and Watch later kept on the car (0.7.7) ---------- */
+        // the last full answer of each, in dataDir/feeds.json: shown at once when the account is back after a restart
+        // (the service asks YouTube again behind them, a few seconds), and offline. Signed out: the file goes
+        const FEEDS_FILE = path.join(ctx.dataDir, 'feeds.json'), KEPT = ['home', 'subs', 'wl'];
+        let feedsT = null;
+        function feedsRestore() {
+            let kept = null;
+            try { kept = JSON.parse(fs.readFileSync(FEEDS_FILE, 'utf8')); } catch (e) { return; }
+            KEPT.forEach((w) => {
+                const k = kept && kept[w], f = model.feeds[w];
+                if (!k || !Array.isArray(k.items) || !k.items.length || (f && f.items.length)) return;
+                model.feeds[w] = Object.assign(f || { t: 0 }, { items: k.items, shelves: Array.isArray(k.shelves) && k.shelves.length ? k.shelves : null });   // (a request in flight stays so)
+            });
+            dirty = true;
+        }
+        function feedsSave(m) {
+            if (KEPT.indexOf(m.which) < 0 || m.error || m.partial || model.auth.state !== 'signed_in') return;
+            clearTimeout(feedsT);
+            feedsT = setTimeout(() => {
+                const out = {};
+                KEPT.forEach((w) => { const f = model.feeds[w]; if (f && f.items.length) out[w] = { items: f.items, shelves: f.shelves || null }; });
+                try { fs.writeFileSync(FEEDS_FILE + '.tmp', JSON.stringify(out), { mode: 0o600 }); fs.renameSync(FEEDS_FILE + '.tmp', FEEDS_FILE); } catch (e) { log.warn('feeds: ' + e.message); }
+            }, 3000);
+        }
+        function feedsForget() { clearTimeout(feedsT); try { fs.unlinkSync(FEEDS_FILE); } catch (e) { /* none */ } }
+
+        /* ---------- voice search on the car's own microphone (cap voice_car, service 0.5.18) ---------- */
+        // the Search page's Voice search tile (and the phone's): the service pauses the video, records 6 s, Gemini (the
+        // key on the Phone remote page) writes it down; the words are searched as typed ones. An older service: the phone page
+        let voiceAt = 0;
+        function voiceStart() {
+            if (!model.can('voice_car')) { if (remote && model.can('remote')) { show('remote'); remote.refresh(); } return; }
+            if (Date.now() - voiceAt < 3000) return;
+            voiceAt = Date.now();
+            if (!ctl.send({ cmd: 'voice_listen', lang: 'auto' })) flash(translate('The RideTube service (jap-ridetube-d) is not running'));
+        }
+        function voiceEv(m) {
+            if (m.stage === 'listening') flash(translate('Speak now...'), 7000);
+            else if (m.stage === 'recognizing') flash(translate('Recognizing...'), 20000);
+            else if (m.stage === 'done' && typeof m.text === 'string' && m.text.trim()) { note = null; search(m.text.trim()); }
+            else if (m.stage === 'error') {
+                flash(m.error === 'key' ? translate('Voice search needs a Gemini key: paste it on the Phone remote page')
+                    : m.error === 'mic' ? translate('The car microphone did not record') : m.error === 'unclear' ? translate('No words heard - try again')
+                        : translate('Voice search failed - try again'), 6000);
+            }
+        }
+        // Audio only: the player asks for no picture (less data on a phone's hotspot, less work for the car), the sound plays on
+        function setAudioOnly(on) { audioOnly = !!on; sync(); wake(); }
 
         /* ---------- hidden channels (a channel page's Hide), members-only videos (a setting) ---------- */
         const HIDDEN = path.join(ctx.dataDir, 'hidden.json');
@@ -262,10 +321,10 @@ mgu.run({
         /* ---------- searches: the Search page (search.js) and the HMI menu: recent first, then suggestions ---------- */
         // a short note over the page's foot for 4 s (a live tile pressed, typing pressed while driving)
         let note = null;
-        const flash = (text) => { note = { text, until: Date.now() + 4000 }; dirty = true; };
+        const flash = (text, ms) => { note = { text, until: Date.now() + (ms || 4000) }; dirty = true; kick(); };
         let toResults = false;                       // a search just run: its results brought into view when they come
         const page = require('./search')({ settings, legacy: path.join(ctx.dataDir, 'recent.json'), model, t: translate, whole, message,
-            moving: () => parked.moving(), type: () => typeSearch(true), run: (q) => search(q), menu: () => ui.open('MAIN'), voice: () => { show('remote'); remote.refresh(); }, flash,
+            moving: () => parked.moving(), type: () => typeSearch(true), run: (q) => search(q), menu: () => ui.open('MAIN'), voice: () => voiceStart(), flash,
             changed: () => { showSlots(); dirty = true; }, glyphs: () => ({ KEYS, ALL, MIC: (cv, x, y, c) => {
                 cv.roundRect(x - 13, y - 34, 26, 49, 13, c);
                 cv.arc(x, y + 2, 22, 27, 0, 180, c);
@@ -315,7 +374,7 @@ mgu.run({
         ui.onClick('BTN_HEALTH', () => { if (model.can('health')) { model.runHealth(); show('health'); ui.open('VIEW'); } });
         // 0.4.3 (cap remote): the phone remote page; pressed again there where the HMI runs the screen (no button drawn): on / off
         ui.onClick('BTN_REMOTE', () => {
-            if (!model.can('remote') || !remote) return;
+            if ((!model.can('remote') && !model.can('bridge')) || !remote) return;
             const hmiScreen = !(ctx.display && ctx.display.own && ctx.display.own());
             if (hmiScreen && mode === 'remote') remote.toggle(); else remote.refresh();
             show('remote');
@@ -451,6 +510,7 @@ mgu.run({
         function closeVideo() {
             if (!model.active() && model.state !== 'ended' && model.state !== 'error') return;
             queue = []; prevs = []; nextAt = 0;
+            audioOnly = false;                 // (Audio only lasts until the video is closed: the HMI's own screen has no button for it)
             model.stop();
             goBack(browse);
         }
@@ -471,6 +531,17 @@ mgu.run({
         const xGlyph = (cv, x, y, r, c) => { cv.line(x - r, y - r, x + r, y + r, 6, c); cv.line(x - r, y + r, x + r, y - r, 6, c); };
         // from render: ended with a next one -> 5 s to see what comes, then it plays (back to the list cancels)
         // the list done: the first related video instead (watch-next)
+        // the next video's streams looked up a minute before this one ends (0.7.7): Up next and autoplay start ~2.5 s
+        // sooner. Once a video (nextFetched); not on Repeat (the same one plays again)
+        let nextFetched = null;
+        function prefetchNext() {
+            if (model.state !== 'playing' || !(model.total > 0) || model.total - model.elapsed > 60000 || repeatOn()) return;
+            const up = queue[0] || relatedNext();
+            if (!up || up.id === nextFetched || up.id === model.id) return;
+            nextFetched = up.id;
+            ctl.send({ cmd: 'prefetch', id: up.id });
+        }
+        setInterval(() => { try { prefetchNext(); } catch (e) { log.error('prefetch next', e); } }, 2000);
         function autoNext() {
             const up = model.state === 'ended' && mode === 'player' ? queue[0] || relatedNext() : null;
             if (!up) { nextAt = 0; return null; }
@@ -481,8 +552,8 @@ mgu.run({
         }
         let lastPlay = null, lastList = null, lastAcct = null, lastCaps = null, lastRepeat = null;
         function labels() {
-            const caps = [model.can('hist'), model.can('health'), model.can('remote'), model.can('download'), canRepeat()];
-            if (String(caps) !== lastCaps && ui.visible) { lastCaps = String(caps); ui.visible('BTN_HIST', caps[0]); ui.visible('BTN_HEALTH', caps[1]); ui.visible('BTN_REMOTE', caps[2]); ui.visible('BTN_LIB', caps[3]); ui.visible('BTN_REPEAT', caps[4]); }
+            const caps = [model.can('hist'), model.can('health'), model.can('remote'), model.can('download'), canRepeat(), model.can('bridge')];
+            if (String(caps) !== lastCaps && ui.visible) { lastCaps = String(caps); ui.visible('BTN_HIST', caps[0]); ui.visible('BTN_HEALTH', caps[1]); ui.visible('BTN_REMOTE', caps[2] || model.can('bridge')); ui.visible('BTN_LIB', caps[3]); ui.visible('BTN_REPEAT', caps[4]); }
             const p = model.state === 'playing' ? 'Pause' : 'Play';
             if (p !== lastPlay) { lastPlay = p; ui.text('BTN_PLAY', translate(p)); }
             const rp = repeatOn() ? 'Repeat on' : 'Repeat off';
@@ -910,7 +981,7 @@ mgu.run({
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
-            const want = mode === 'player' && shown;
+            const want = mode === 'player' && shown && !audioOnly;
             if (phrase && (!want || phrase.id !== model.id || paneMode !== 'learn' || !['playing', 'paused'].includes(model.state))) phraseAction('off');
             if (!shown && practice.active()) practice.end();
             model.setWantVideo(want);
@@ -1022,6 +1093,10 @@ mgu.run({
                 cv.line(x, y - 17, x, y + 3, 5, c); cv.polyline([[x - 10, y - 6], [x, y + 5], [x + 10, y - 6]], 5, c);
                 cv.roundRect(x - 17, y + 11, 34, 5, 2.5, c);
             }, 'download'],
+            // the phone page (0.7.7, cap bridge): the server's address and QR code for the phone, the Wi-Fi remote
+            ['remote', 'Phone remote', (cv, x, y, c, bg) => {
+                cv.roundRect(x - 12, y - 19, 24, 38, 6, c); cv.fillRect(x - 8, y - 14, 16, 23, bg); cv.circle(x, y + 14, 2.5, bg);
+            }, 'bridge'],
         ];
         // rail entries of later packages: [mode, name, glyph, cap], shown when the service has the cap (none yet)
         const RAIL_MORE = [
@@ -1309,11 +1384,11 @@ mgu.run({
         if (ctx.onPageFocus) ctx.onPageFocus((key, how) => {
             if (key !== focusKey) dirty = true;
             focusKey = key;
-            // resting ~1 s on a video: the daemon looks its streams up now, so a press plays ~2.5 s sooner
+            // resting half a second on a video: the daemon looks its streams up now, so a press plays ~2.5 s sooner
             clearTimeout(dwell);
             const vid = /^[a-z]+:\d+:([A-Za-z0-9_-]{11})$/.exec(key || '');
             const lw = laid.mode === mode && laid.where[key], lr = lw && laid.rows[lw.ri].items[lw.i];
-            if (vid && !(lr && lr.live)) dwell = setTimeout(() => { if (focusKey === key) model.prefetch(vid[1]); }, 1000);
+            if (vid && !(lr && lr.live)) dwell = setTimeout(() => { if (focusKey === key) model.prefetch(vid[1]); }, 500);
             if (key && key.indexOf('ov:') === 0) {
                 if (paneMode === 'learn' && (key === 'ov:pclose' || key.startsWith('ov:word:'))) return;
                 if (how !== 'pointer' && paneBody) paneReveal(key);
@@ -1363,7 +1438,50 @@ mgu.run({
         let OFF = translate('The RideTube service (jap-ridetube-d) is not running');
         let OFF2 = translate('Install the RideTube service (jap-ridetube-d) from the MGU Store');
         PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? RX === 0 : null), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
-        remote = require('./remote')({ model, send: (o) => ctl.send(o), changed, lang: getLanguage, say, fit, t: whole, message: whole, C, QR, focus: () => focusKey, get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
+        // the phone bridge (bridge.js): the owner's phone, over the internet, through his server. It shows on the phone
+        // what plays, the page here and the player's switches, and its actions run as taps here would
+        bridgeP = require('./bridge')({ model, log, send: (o) => ctl.send(o),
+            snapshot: () => ({
+                app: APP_VERSION, lang: getLanguage(),
+                screen: { mode, title: mode === 'channel' && model.chan ? model.chan.title : mode === 'list' && model.plist ? model.plist.title : mode === 'results' ? String(model.q || '') : '' },
+                queue: upcoming(), channel: model.channel || (model.item(model.id) || {}).channel || '',
+                opts: { quality: String(settings.get('quality') || 'auto'), fill: settings.get('fill') !== false, repeat: repeatOn(), audio_only: audioOnly,
+                    learn: paneMode === 'learn', shorts: !!settings.get('shorts'), members: !!settings.get('members') }
+            }),
+            act: {
+                // a video from the phone plays here; the list it was picked from plays on after it (as a tap's shelf)
+                play: (id, items) => { const it = items.find((r) => r.id === id) || model.item(id) || { id }; play(id, it, items.length ? items : null); },
+                toggle: () => model.toggle(),
+                pause: () => { if (model.state === 'playing') model.toggle(); },
+                resume: () => { if (model.state === 'paused') model.toggle(); },
+                next: () => skipNext(true, true),
+                prev: () => skipPrev(true),
+                close: () => closeVideo(),
+                seek: (ms) => model.seekTo(ms),
+                skip: (ms) => model.skip(ms),
+                quality: (q) => { settings.set('quality', q); model.quality(q); },
+                fill: (on) => { settings.set('fill', on); model.fill(on); },
+                repeat: (on) => { if (repeatOn() !== on && canRepeat()) toggleRepeat(); },
+                audioOnly: (on) => setAudioOnly(on),
+                learnPanel: (on) => { if ((paneMode === 'learn') !== on && model.id) togglePane('learn'); },
+                // the car's screen shows a page (the phone's "Show in the car")
+                open: (pg, q, id) => {
+                    if (pg === 'search') { if (!search(q)) { show('results'); ui.open('VIEW'); } return; }
+                    if (pg === 'channel') { openChannel({ id, title: '' }); ui.open('VIEW'); return; }
+                    if (pg === 'list') { openPlaylist({ id, title: '' }); ui.open('VIEW'); return; }
+                    if ((pg === 'hist' && !model.can('hist')) || (pg === 'library' && !model.can('download')) || (pg === 'remote' && !model.can('remote') && !model.can('bridge'))) return;
+                    if (pg === 'remote' && remote) remote.refresh();
+                    show(pg);
+                    ui.open('VIEW');
+                },
+                download: (id) => model.download(id, String(settings.get('quality') || 'auto')),
+                remove: (id) => model.remove(id),
+                setting: (key, value) => { settings.set(key, value); dirty = true; },
+                voice: () => voiceStart()
+            } });
+        setInterval(() => { try { bridgeP.tick(); } catch (e) { log.error('bridge', e); } }, 500);
+        remote = require('./remote')({ model, send: (o) => ctl.send(o), changed, lang: getLanguage, say, fit, t: whole, message: whole, C, QR, focus: () => focusKey, get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; },
+            bridge: bridgeP, bridgeOn: (on) => settings.set('phone_bridge', on) });
         PAGES.remote = remote.draw;
         // a phone action, as a tap: a search shows its results, a video plays
         remote.onDo = (a) => { if (a.do === 'search') search(a.q, true); else play(a.id); changed(); };
@@ -1380,7 +1498,7 @@ mgu.run({
                     if (key === focusKey) cv.strokeRoundRect(x, TOP, w, 62, 14, 3, '#ffffff');
                     icon(cv, x + 33, TOP + 31, C.text, C.ph);
                     cv.text(fit(cv, translate(label), 23, w - 75, LITB), x + 65, TOP + 39, 23, C.text, LITB);
-                    cv.target(x, TOP, w, 62, () => { show(id); backKey.results = key; }, key, 14);
+                    cv.target(x, TOP, w, 62, () => { if (id === 'remote' && remote) remote.refresh(); show(id); backKey.results = key; }, key, 14);
                 });
             }
             const jump = toResults && !model.searching && model.results.length > 0;
@@ -1564,6 +1682,7 @@ mgu.run({
                 cv.text(prepText(), cx, cy + 82, 26, '#dddddd', { literal: true, align: 'center' });
             } else if (model.state === 'error') mid = translate('Error: ') + (model.error ? whole(model.error) : translate('playback stopped'));
             else if (!model.active()) mid = model.state === 'ended' ? translate('Finished') : translate('Pick a video on Home or Search');
+            else if (audioOnly) mid = translate('Audio only - the picture is off');
             else if (!cv.place || !gpu()) mid = translate('The picture needs the GPU renderer (mgu-render) - the sound plays');
             else if (!videoShown) mid = translate('Starting the picture...');
             if (model.state === 'paused' && !mid) { cv.circle(cx, cy, 60, '#000000a0'); cv.arc(cx, cy, 57, 60, 0, 360, '#ffffff50'); tri(cv, cx + 5, cy, 46, '#ffffff'); }
@@ -1589,7 +1708,7 @@ mgu.run({
          * the page's px (dx, dy). Hidden, the same keys cover the whole screen and only show it again (the
          * controller stays on its key, so a turn or a press wakes it; a tap anywhere too).
          */
-        const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'];
+        const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:audio', 'ov:bar'];
         const ovKeys = () => {
             const k = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id)));
             const q = k.indexOf('ov:learn');
@@ -1705,6 +1824,7 @@ mgu.run({
                 mid = message('Up next in {seconds} s: {title}', { seconds: Math.max(1, Math.ceil((nextAt - Date.now()) / 1000)), title: up.title || up.id });
                 ctl('ov:play', cx, cy, 58, () => { nextAt = 1; }, (c) => tri(cv, cx + 5, cy, 46, c));
             } else if (!act && model.state !== 'error') mid = model.state === 'ended' ? translate('Finished') : translate('Pick a video on Home or Search');
+            else if (live && audioOnly) mid = translate('Audio only - the picture is off');
             else if (!gpu()) mid = translate('The picture needs the GPU renderer (mgu-render) - the sound plays');
             else if (live && !videoShown) mid = translate('Starting the picture...');
             if (model.state === 'preparing') {
@@ -1732,8 +1852,9 @@ mgu.run({
                     else { cv.roundRect(cx - 17, cy - 22, 12, 44, 3, c); cv.roundRect(cx + 5, cy - 22, 12, 44, 3, c); }
                 });
                 skip('ov:ff', cx + (pane ? 180 : 210), 1);
-                // right: Video quality (a press takes the next one; the video starts again there) and zoom (fill crops)
-                const qv = String(settings.get('quality') || 'auto'), fl = settings.get('fill') !== false, qx = SW - (pane ? 260 : 330), zx = SW - (pane ? 110 : 150);
+                // right: Video quality (a press takes the next one; the video starts again there), zoom (fill crops) and
+                // Audio only (0.7.7: no picture asked, the sound plays on; beside the pane: from the phone only)
+                const qv = String(settings.get('quality') || 'auto'), fl = settings.get('fill') !== false, qx = SW - (pane ? 260 : 390), zx = SW - (pane ? 110 : 250);
                 ctl('ov:q', qx, cy, 42, () => { const q = QUALITIES[(QUALITIES.indexOf(qv) + 1) % QUALITIES.length]; settings.set('quality', q); model.quality(q); },
                     (c) => cv.text(qv === 'auto' ? translate('Auto') : qv + 'p', qx, cy + 8, 22, c, { literal: true, font: 'bold', align: 'center' }));
                 cv.text(translate('Quality'), qx, cy + 76, 22, '#dddddd', { literal: true, align: 'center' });
@@ -1742,6 +1863,15 @@ mgu.run({
                     if (fl) cv.fillRect(zx - 22, cy - 15, 44, 30, c); else cv.fillRect(zx - 12, cy - 15, 24, 30, c);
                 });
                 cv.text(translate(fl ? 'Unzoom' : 'Zoom'), zx, cy + 76, 22, '#dddddd', { literal: true, align: 'center' });
+                if (!pane) {
+                    const ax = SW - 110;
+                    ctl('ov:audio', ax, cy, 42, () => setAudioOnly(!audioOnly), (c) => {
+                        const k = audioOnly && c === '#ffffff' ? C.red : c;
+                        cv.arc(ax, cy + 4, 16, 20.5, 180, 360, k);
+                        cv.roundRect(ax - 23, cy + 1, 11, 19, 4, k); cv.roundRect(ax + 12, cy + 1, 11, 19, 4, k);
+                    });
+                    cv.text(translate('Audio only'), ax, cy + 76, 22, audioOnly ? C.red : '#dddddd', { literal: true, align: 'center' });
+                }
             } else if (model.state === 'error' && model.id && model.connected) {
                 const tx = cx - 105, lx = cx + 105; // the pair centred under the title
                 ctl('ov:play', tx, cy, 58, again, (c) => retryGlyph(cv, tx, cy, 26, c));

@@ -211,6 +211,9 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"download","id":"..","meta":{"title","channel","duration_s"},"quality":q}` | 0.5.0, cap `download`: keeps the video on the car (`cache/saved/<id>`, root's) → `library`. Fetched one at a time by `ytfetch.py fetch` as the fetch uid, into the video's folder as a play fetches it, at `quality`'s height (as `play`); never while a play starts, plays or is paused (a play stops the download, which starts again from scratch later), and only with 4 GB free in the cache's file system (else its item says `not enough space`). After 3 failures (1 for a refused video) it is given up: `download failed` (asked again: tried again). Kept until `remove`: the cleanup after a play and the thumbnails' cap skip it. A downloaded video plays from its files, with no network. `meta` (the tile's) names it until the fetch's own `meta.json` |
 | `{"cmd":"remove","id":".."}` | 0.5.0, cap `download`: forgets the download, stops it if it is being fetched, deletes its files (the one playing: once it stops) and its thumbnail → `library` |
 | `{"cmd":"auto_download","max":N}` | 0.5.0, cap `download`: auto-downloads (kept in `state/autodl.json`; absent: off): `max` 0 (off) to 10, the newest Subscriptions videos not watched to the end (no Shorts, live or members-only videos, up to 1 hour), looked for every 30 min while signed in and on Wi-Fi (the uplink lease's `wlan*`: never on phone data, never with no lease) → `{"ev":"auto_download","max"}`. Their items carry `auto: true`; one goes once watched, when newer videos push it out, or when `max` goes down |
+| `{"cmd":"bridge_state","s":{"app":"0.7.7","screen":{"mode":"home","title":"Home"},"queue":[..],"opts":{..},"channel":"..","lang":"ru"}}` | 0.5.18, cap `bridge`: the app's part of what the phone shows (`bridge.js`); sent when it changes |
+| `{"cmd":"bridge","on":true}` | 0.5.18, cap `bridge`: the "Phone control over the internet" setting (kept in `state/bridge.json` with the car's key); not a bool: the status said again (`bridge`) |
+| `{"cmd":"voice_listen","lang":"auto"}` | 0.5.18, cap `voice_car`: a search said into the car's own microphone (6 s, `arecord`), written down by Gemini on the user's key; the playing video paused meanwhile → `voice` |
 | `{"cmd":"proxy","mode":"store\|off"}` | 0.5.3, cap `proxy`: the app's "Use the MGU Store's proxy" switch. `store` (the default) uses the Store's proxy when one is set there, `off` goes direct; kept in `state/proxy.json` → `{"ev":"proxy","mode","store"}` (`store`: whether the Store has a proxy set, a wrong one included; also sent when that changes, so the app's switch can follow the Store until the user flips it). Any other mode: `error` `bad proxy mode`. Only on or off: the address is the Store's alone (below, "Through the MGU Store's proxy"), so no client of the socket can send the account's traffic somewhere else |
 
 A command not in this table: `{"ev":"error","msg":"unknown cmd <cmd>"}`. A command of the table whose package has not
@@ -252,6 +255,9 @@ Daemon → app:
 - 0.4.0 / 0.4.1, cap-gated: `{"ev":"health",..}`, `{"ev":"related",..}`, `{"ev":"ytdlp",..}` (shapes in the table).
 - `{"ev":"practice","round":"0123456789abcdef","stage":"ready"}` reports speaking, ready, recording, grading, result or error. An assessed answer has a boolean `correct` and the text Gemini heard. Unclear audio or request errors permit a retry. No answer audio is written to disk. The short generated question and feedback use the media player and are removed after playback.
 - `{"ev":"phrases","id":"..","session":1,"index":0,"count":3,"start":1200,"end":3400,"text":"Hello","russian":"Привет","held":true}` identifies the cue held on screen. Times are milliseconds. Native Russian tracks use all overlapping cues. When there is no Russian track the app uses the existing Gemini translation for the cue window.
+- `{"ev":"bridge","on":true,"online":true,"phones":1,"url":"https://crmka.ecom-course.online/tools/mgu-youtube/"}` (0.5.18) the phone bridge: on, connected to the server, phones on its page in the last 40 s. Said after `hello` and on every change.
+- `{"ev":"bridge_do","do":"play","id":"..","items":[..]}` (0.5.18) a phone's action (checked in `bridge.js`): the app carries it out as the matching tap. `do`: play, toggle, pause, resume, next, prev, close, seek {ms}, skip {ms}, quality {q}, fill / repeat / audio_only / learn_panel {on}, open {page, q?, id?}, download / remove {id}, setting {key, value}, voice.
+- `{"ev":"voice","stage":"listening"}` (0.5.18) `voice_listen`'s progress: listening, recognizing, then done {text} or error {error: key|mic|unclear|failed}.
 - 0.5.15, cap `dictionary` returns `{"ev":"dictionary","request":1,"word":"train","text":"поезд"}` or an error. The app stores successful word–translation pairs on the head unit.
 - 0.5.15, cap `voice` exposes voice search via Phone remote. Its authenticated `POST /api/voice` accepts supported audio up to 1 MiB and an optional `X-Dictation-Language` of `auto`, `en` or `ru`. The service returns the transcript to the phone for review. The existing send action submits the search.
 - 0.5.14, cap `learn` returns `{"ev":"learn","id":"..","start":30000,"english":[],"russian":[]}`. Each cue has start and end in milliseconds and text. A pending translation returns English and `translating: true`. Failures report `error` (no_en, key, translation or load).
@@ -471,6 +477,22 @@ daemon then posts one report and the app shows the code the relay answers. Nothi
   list what was watched. Each video's folder is 0711: BMW's media engine (its own uid) opens the audio in it by
   name, and nobody can list it. The thumbnail folder is 0700 and `positions.json` (where each video was left, the
   watch history) 0600. The account tokens live in `state/` (0700).
+
+## Phone bridge (`bridge.js`, 0.5.18)
+
+The car app controlled from a phone over the internet: the car connects out to the owner's server
+(`https://crmka.ecom-course.online/tools/mgu-youtube/api.php`, `MGU_YT_BRIDGE_URL` overrides it) and the phone opens
+`https://crmka.ecom-course.online/tools/mgu-youtube/` from any network. A long-poll (`car_poll`) brings the phone's
+commands, short POSTs (`car_push`) carry the state and the answers to the phone's data requests. Contract:
+`docs/superpowers/specs/2026-12-14-phone-bridge-design.md`.
+
+- The HTTPS goes through one child, `ytd.js --bridge`, as the fetch uid (the only uid the uplink lets out) with the
+  Store's proxy env; it stays up (a new one after a proxy change). Started only on the car (as root).
+- The car's key (`state/bridge.json`, 32 hex, made once) is its credential; the server binds the first one and takes a
+  new one only after the bound car was away 10 minutes. The phone page has no password (the owner's decision).
+- A phone's data request (feed, search, channel, playlist, related, positions, library, comments, learn) runs on a copy
+  of the daemon / account whose `emit` is the phone's: the app's lists never get it, and a feed never joins the app's
+  request in flight. Actions go to the app as `bridge_do`; it does them as taps.
 
 ## Phone remote (`remote.js`, `remote.html`, `remote-strings.json`)
 

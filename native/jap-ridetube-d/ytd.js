@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const cp = require('child_process');
 const readline = require('readline');
 const proxy = require('./proxy.js');
+const readFileAsync = require('util').promisify(fs.readFile);
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const isVid = (id) => typeof id === 'string' && ID_RE.test(id);   // (String(['x...']) would pass ID_RE, then break path.join)
@@ -26,16 +27,17 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.5.16';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.5.18';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-13';
+const BUILT = '2026-12-14';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
-// the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
-const REPORT_URL = 'https://ridetube-logs.ridetube-relay.workers.dev';
+// the log relay: the only place reports go. A URL with a query is posted to as it is (the owner's server, which
+// keeps them for its logs.php), else <url>/v1/report (the relay's protocol). MGU_YT_REPORT_URL or opts.reportUrl override it
+const REPORT_URL = 'https://crmka.ecom-course.online/tools/mgu-youtube/api.php?a=logs';
 const RING_MAX = 1500, REPORT_MAX = 200 * 1024, OS_MAX = 2048; // log lines kept for a report; its log and os caps (bytes)
 
 function defaults() {
@@ -59,6 +61,10 @@ function defaults() {
         accountFile: env.MGU_YT_ACCOUNT || '/var/opt/jap-ridetube-d/state/account.json',
         reportUrl: env.MGU_YT_REPORT_URL || REPORT_URL,
         reportTimeoutMs: 30000,
+        // the phone bridge (bridge.js): on the car only (as root), or where a test hands its own request function
+        bridgeUrl: env.MGU_YT_BRIDGE_URL || null,
+        bridgeRequest: null,
+        bridgeCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--bridge'],
         ytRequest: null,     // null: each request in a child as the fetch uid (fetchRequest)
         // the fetch uid's pick (pickFetchUid) and the helper it runs
         stateDir: env.MGU_YT_STATE || '/var/opt/jap-ridetube-d/state',
@@ -1463,6 +1469,13 @@ function Daemon(o) {
             elapsed: this.elapsed, total: this.total, practice: this.practice.status() })
     });
     this.account = new Account(this.opts, (o) => this.emit(o), () => tvClient(this.hl, this.gl));
+    const B = require('./bridge.js');
+    this.bridge = new B.Bridge({
+        log: (l) => this.log(l), version: VERSION, stateDir: this.opts.stateDir, url: this.opts.bridgeUrl || B.BRIDGE_URL,
+        request: (m, u, h, b, t) => (this.opts.bridgeRequest ? this.opts.bridgeRequest(m, u, h, b, t) : this.bridgeRequest(m, u, h, b, t)),
+        data: (c, emit) => this.bridgeData(c, emit), action: (c) => this.bridgeAction(c),
+        emitApp: (o) => this.emit(o), appOn: () => !!this.client
+    });
 }
 // the fetch uid (picked on first need; none: an error naming why, never a crash)
 Daemon.prototype.uid = function () {
@@ -1761,20 +1774,40 @@ Daemon.prototype.prefetch = function (id) {
     if (!ID_RE.test(String(id)) || !this.opts.spare) return undefined;
     if (this.extracting) { if (this.extracting.id !== id) this.nextPrefetch = id; return undefined; }
     if (isPlayable(path.join(this.opts.cacheDir, id)) || this.preparing === id || this.freshInfo(id)) return undefined;
+    this.spawnExtract(id, 'prefetch');
+    this.keepWarm(); // the play after this lookup finds a spare, not a cold start (the 5 s poll was too late)
+    return undefined;
+};
+// yt-dlp's lookup of id into infoFile(id), as the fetch uid: one at a time (this.extracting), the queued prefetch after it
+Daemon.prototype.spawnExtract = function (id, tag) {
     // info/ and its stale files: the fetcher makes and prunes them (extract), root never writes below ytdlp/
     const child = this.spawnJob(['extract', '--cache-dir', this.ytc()].concat(this.pyzArgs(), ['--', id, this.infoFile(id)]));
-    this.keepWarm(); // the play after this lookup finds a spare, not a cold start (the 5 s poll was too late)
     const x = this.extracting = { id: id, child: child, done: null };
-    x.done = new Promise((r) => child.on('close', r)).then(() => {
+    x.done = new Promise((r) => { child.on('close', r); child.on('error', r); }).then(() => {
         if (this.extracting === x) this.extracting = null;
         const n = this.nextPrefetch;
         this.nextPrefetch = null;
         if (n) this.prefetch(n);
     });
-    child.on('error', (e) => this.log('prefetch: ' + e.message));
+    child.on('error', (e) => this.log(tag + ': ' + e.message));
     child.stdout.resume();
-    readline.createInterface({ input: child.stderr }).on('line', (l) => this.log('ytfetch (prefetch): ' + l));
-    return undefined;
+    readline.createInterface({ input: child.stderr }).on('line', (l) => this.log('ytfetch (' + tag + '): ' + l));
+    return x;
+};
+// yt-dlp's lookup of id, parsed: the prefetch's file or the fetch's stream-info.json while fresh, else a new extract
+// (after the one running, if any). null when yt-dlp found nothing
+Daemon.prototype.ytdlpInfo = async function (id) {
+    const files = [this.infoFile(id), path.join(this.opts.cacheDir, id, 'stream-info.json')];
+    const fresh = () => files.find((f) => { try { return Date.now() - fs.statSync(f).mtime.getTime() < this.opts.infoMaxMs; } catch (e) { return false; } });
+    let file = fresh();
+    if (!file) {
+        if (this.extracting) await this.extracting.done;
+        file = fresh();
+        if (!file) { await this.spawnExtract(id, 'learn').done; file = fresh(); }
+    }
+    if (!file) return null;
+    const info = JSON.parse(await readFileAsync(file, 'utf8'));
+    return info && typeof info === 'object' ? info : null;
 };
 // hands a folder root just made to the fetch uid. chownSync follows symlinks, so only a direct child of root's
 // cache/ (nobody else can swap it); never a path below a fetch-owned folder (a symlink there: any file to the fetch uid)
@@ -1861,6 +1894,7 @@ Daemon.prototype.start = async function () {
     this.timers.push(setInterval(() => this.guard(() => this.downloadTick()), this.opts.tickMs));
     this.keepWarm();
     this.prune();
+    if (this.bridgeWanted()) this.bridge.start();
     // The SOME/IP services may come up after us at boot: retry until the leftover check ran (logged when the reason changes)
     for (let last = null; ;) {
         try {
@@ -2040,12 +2074,14 @@ Daemon.prototype.onClient = function (c) {
         if (this.client !== c) return;
         this.client = null;
         this.log('client gone: stop');
+        this.bridge.appGone();
         this.practice.cancel();
         this.rc.off('the app went away');
         this.stop('idle').catch((e) => this.log('stop: ' + e));
     });
 };
 Daemon.prototype.emit = function (o) {
+    if (this.bridge) { try { this.bridge.onEmit(o); } catch (e) { this.log('bridge: ' + e.message); } }
     if (!this.client) return;
     try { this.client.write(JSON.stringify(o) + '\n'); } catch (e) { this.log('emit: ' + e.message); }
 };
@@ -2101,6 +2137,9 @@ Daemon.prototype.onLine = function (line) {
     case 'download': return this.download(m.id, m.meta, m.quality);
     case 'remove': return this.remove(m.id);
     case 'auto_download': return this.setAutoMax(m.max);
+    case 'bridge_state': return this.bridge.appState(m.s);   // 0.5.18: the phone bridge
+    case 'bridge': return this.bridge.setOn(m.on);
+    case 'voice_listen': return this.voiceListen(m.lang);
     default: return this.emit({ ev: 'error', msg: 'unknown cmd ' + m.cmd });
     }
 };
@@ -2117,6 +2156,7 @@ Daemon.prototype.hello = function (m) {
     // WP8: `stream` only where the videos go to RAM (a car without a tmpfs keeps them on flash, as before)
     const caps = CAPS.slice().concat(this.ram ? ['stream'] : []);
     this.emit(Object.assign({ ev: 'hello', service: VERSION, caps: caps }, clk ? { clock: clk } : {}));
+    this.bridge.tell(true);
     return this.emit({ ev: 'gemini', set: !!this.geminiKey() });
 };
 // commands of the frozen protocol whose package has not landed: each answers this until its package replaces the body
@@ -2466,6 +2506,34 @@ Daemon.prototype.moments = async function (id) {
         return this.emit({ ev: 'moments', id: id, error: e.noUid ? e.message : 'offline' });
     } finally { delete busy[key]; }
 };
+// A caption track of lang in yt-dlp's lookup: the video's own track (en before en-GB), else YouTube's automatic one
+// (en-orig: the speech as said; ru: YouTube's translation). json3 first, then vtt; null when it lists none.
+// yt-dlp keeps only the tracks it can fetch: YouTube's player clients now give PO-token-only (exp=xpe) timedtext URLs
+function ytdlpCaption(info, lang) {
+    const pick = (d, keys) => {
+        for (const k of keys) {
+            const fs3 = Array.isArray(d[k]) ? d[k].filter((f) => f && typeof f.url === 'string') : [];
+            const f = fs3.find((x) => x.ext === 'json3') || fs3.find((x) => x.ext === 'vtt');
+            if (f) return f;
+        }
+        return null;
+    };
+    const own = info.subtitles || {}, auto = info.automatic_captions || {};
+    const mine = Object.keys(own).filter((k) => k.split('-')[0] === lang).sort((a, b) => a.length - b.length);
+    return pick(own, mine) || pick(auto, lang === 'en' ? ['en-orig', 'en'] : [lang]);
+}
+// the JSON object that starts at s[from] ('{'), whole: strings (with their braces and escapes) skipped; null if cut off
+function jsonAt(s, from) {
+    let depth = 0, str = false, esc = false;
+    for (let i = from; i < s.length; i++) {
+        const c = s[i];
+        if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
+        if (c === '"') str = true;
+        else if (c === '{') depth++;
+        else if (c === '}' && --depth === 0) return s.slice(from, i + 1);
+    }
+    return null;
+}
 // Keep one video's timed tracks in memory. Only translate the visible 30-second window.
 function captionText(text) {
     const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
@@ -2511,6 +2579,20 @@ Daemon.prototype.learnTracks = async function (id) {
         }
         throw Error('timedtext');
     };
+    // yt-dlp's own lookup first: it follows YouTube's changes (updated on the car daily), where a player request of
+    // ours now gets timedtext URLs that answer an empty 200 without a PO token
+    let info = null;
+    try { info = this.opts.cacheDir ? await this.ytdlpInfo(id) : null; } catch (e) { this.log('learn: yt-dlp lookup failed: ' + String(e.message).slice(0, 80)); }
+    if (info) {
+        const found = langs.map((lang) => ytdlpCaption(info, lang));
+        if (!found[0]) { this.log('learn: yt-dlp lists no English captions'); return tracks; }
+        await Promise.all(found.map(async (f, index) => {
+            if (!f) return;
+            try { tracks[index] = await fetchTrack(f.url, {}); } catch (e) { this.log('learn: yt-dlp ' + langs[index] + ' track failed'); }
+        }));
+        this.log('learn: yt-dlp tracks en ' + tracks[0].length + ', ru ' + tracks[1].length);
+        if (tracks[0].length) return tracks;
+    }
     const token = this.account.token ? await this.account.token(false).catch(() => null) : null;
     const tv = tvClient('en', this.gl);
     const clients = [
@@ -2525,8 +2607,9 @@ Daemon.prototype.learnTracks = async function (id) {
         try {
             if (watch) {
                 const page = await this.opts.ytRequest('GET', YT + '/watch?v=' + id, headers, null, this.opts.ytTimeoutMs);
-                const match = /(?:var\s+ytInitialPlayerResponse|window\["ytInitialPlayerResponse"\])\s*=\s*({[\s\S]*?})\s*;\s*<\/script>/.exec(page.body);
-                r = { status: page.status, j: match ? JSON.parse(match[1]) : null };
+                const at = /(?:var\s+ytInitialPlayerResponse|window\["ytInitialPlayerResponse"\])\s*=\s*(?={)/.exec(page.body);
+                const whole = at ? jsonAt(page.body, at.index + at[0].length) : null;
+                r = { status: page.status, j: whole ? JSON.parse(whole) : null };
             } else {
                 r = await this.account.json('POST', YT + '/youtubei/v1/player', { context: { client }, videoId: id }, headers);
             }
@@ -3181,6 +3264,107 @@ Daemon.prototype.report = function (app, health) {
         os: lastBytes(red(lines(path.join(this.opts.etcDir, 'os-release')).slice(0, 5)), OS_MAX).join('\n'),
         log: lastBytes(red(log), REPORT_MAX).join('\n') };
 };
+// ---- the phone bridge (bridge.js; 0.5.18)
+// on the car (root), or where a test hands its own request function: never from a developer's machine by itself
+Daemon.prototype.bridgeWanted = function () {
+    return !!this.opts.bridgeRequest || (this.childFetch && typeof process.getuid === 'function' && process.getuid() === 0 && !this.opts.noSetuid);
+};
+// One HTTPS request through the bridge child (ytd.js --bridge, as the fetch uid, the Store's proxy env): it stays up,
+// so the long-poll and the pushes do not start a process each. A proxy change starts a new one (its env is read once)
+Daemon.prototype.bridgeRequest = function (method, url, headers, body, timeoutMs) {
+    return new Promise((resolve, reject) => {
+        let b;
+        try { b = this.bridgeProc(); } catch (e) { return reject(e); }
+        const rid = ++b.rid;
+        const timer = setTimeout(() => { if (b.pending.delete(rid)) reject(new Error('timeout')); }, (timeoutMs || 10000) + 3000);
+        b.pending.set(rid, (e, v) => { clearTimeout(timer); if (e) reject(e); else resolve(v); });
+        try { b.child.stdin.write(JSON.stringify({ rid: rid, method: method, url: url, headers: headers || {}, body: body || null, timeoutMs: timeoutMs }) + '\n'); } catch (e) {
+            b.pending.delete(rid); clearTimeout(timer); reject(e);
+        }
+        return undefined;
+    });
+};
+Daemon.prototype.bridgeProc = function () {
+    const key = JSON.stringify(this.proxyEnv());
+    const b = this.bridgeChild;
+    if (b && b.key === key && b.child.exitCode === null && b.child.signalCode === null) return b;
+    if (b) { try { b.child.stdin.end(); } catch (e) { /* gone */ } }
+    const child = this.spawnFetchUid(this.opts.bridgeCmd, [], true);
+    const nb = this.bridgeChild = { child: child, key: key, rid: 0, pending: new Map() };
+    child.stdin.on('error', () => { /* it died: close says */ });
+    child.on('error', (e) => this.log('bridge child: ' + e.message));
+    readline.createInterface({ input: child.stdout }).on('line', (l) => {
+        let m = null;
+        try { m = JSON.parse(l); } catch (e) { return; }
+        const done = m && nb.pending.get(m.rid);
+        if (!done) return;
+        nb.pending.delete(m.rid);
+        if (m.error) done(new Error(String(m.error))); else done(null, { status: m.status, body: String(m.body || '') });
+    });
+    child.stderr.resume();
+    child.on('close', () => {
+        if (this.bridgeChild === nb) this.bridgeChild = null;
+        nb.pending.forEach((done) => done(new Error('bridge child ended')));
+        nb.pending.clear();
+    });
+    return nb;
+};
+// A phone's data request: the same work as the app's command, its events to the phone only. A copy of the daemon and
+// of the account whose emit is the phone's: the app's lists never see them (a feed runs on its own, never joining the
+// app's request in flight, whose answer would go to the app)
+Daemon.prototype.bridgeData = function (c, emit) {
+    const d = Object.create(this), a = Object.create(this.account);
+    d.emit = emit; a.emit = emit; d.account = a;
+    d.captionTracks = (id) => this.captionTracks(id);   // one video's tracks kept once, for the app and the phone
+    switch (c.do) {
+    case 'feed': return a.loadFeed(c.which);
+    case 'search': return d.search(c.q);
+    case 'channels': return a.channels();
+    case 'channel': return a.channel(c.id);
+    case 'playlists': return a.playlists();
+    case 'playlist': return a.playlist(c.id);
+    case 'related': return d.related(c.id);
+    case 'positions': return d.sendPositions();
+    case 'library': return d.sendLibrary();
+    case 'auth_status': return emit(this.account.status());
+    case 'comments': return d.comments(c.id, c.sort);
+    case 'learn': return d.learn(c.id, c.start);
+    default: return emit({ ev: 'error', msg: 'unknown' });
+    }
+};
+// A phone's action: the app carries it out as the matching tap (false: no app to do it)
+Daemon.prototype.bridgeAction = function (c) {
+    if (!this.client) return false;
+    this.emit(Object.assign({ ev: 'bridge_do' }, c));
+    return true;
+};
+// `voice_listen` {lang?} -> voice{stage: listening|recognizing|done|error, text?, error?}: a search said into the car's
+// own microphone (practice.js's arecord, 6 s), written down by Gemini on the user's key. The playing video is paused
+// while it listens (the microphone has no echo cancelling: it would hear the video) and played on after
+Daemon.prototype.voiceListen = async function (lang) {
+    if (this.listening) return undefined;
+    const say = (o) => this.emit(Object.assign({ ev: 'voice' }, o));
+    if (!this.geminiKey()) return say({ stage: 'error', error: 'key' });
+    this.listening = true;
+    let paused = false;
+    try {
+        if (this.state === 'playing' && !this.waiting()) { await this.pause(); paused = this.state === 'paused'; }
+        say({ stage: 'listening' });
+        let part;
+        try { part = await (this.opts.capture || require('./practice').capture)({}); } catch (e) { return say({ stage: 'error', error: 'mic' }); }
+        say({ stage: 'recognizing' });
+        const out = await this.voiceSearch(part.inlineData.mimeType, part.inlineData.data, ['ru', 'en'].indexOf(lang) >= 0 ? lang : 'auto');
+        if (out.error) return say({ stage: 'error', error: 'failed' });
+        if (!out.text) return say({ stage: 'error', error: 'unclear' });
+        return say({ stage: 'done', text: out.text.slice(0, 200) });
+    } catch (e) {
+        this.log('voice: ' + String(e.message).slice(0, 80));
+        return say({ stage: 'error', error: 'failed' });
+    } finally {
+        this.listening = false;
+        if (paused && this.state === 'paused') await this.resume().catch((e) => this.log('voice resume: ' + e.message));
+    }
+};
 Daemon.prototype.sendLogs = async function (app) {
     if (this.reporting) return undefined;
     this.reporting = true;
@@ -3188,7 +3372,8 @@ Daemon.prototype.sendLogs = async function (app) {
         // the health page's lines ride in the report (no clipboard in the car): up to healthMs (8 s) before the POST
         const body = this.report(app, await require('./health.js').run(this, VERSION));
         this.log('logs: sending ' + body.log.length + ' characters');
-        const r = await this.opts.ytRequest('POST', String(this.opts.reportUrl).replace(/\/+$/, '') + '/v1/report',
+        const base = String(this.opts.reportUrl), url = base.indexOf('?') >= 0 ? base : base.replace(/\/+$/, '') + '/v1/report';
+        const r = await this.opts.ytRequest('POST', url,
             { 'User-Agent': 'jap-ridetube-d/' + VERSION }, body, this.opts.reportTimeoutMs);
         let id = null;
         try { id = JSON.parse(r.body).id; } catch (e) { /* not JSON */ }
@@ -4284,6 +4469,8 @@ Daemon.prototype.close = async function () {
     [this.spare, this.extracting, this.ytdlpRun].forEach((x) => { if (x) { try { x.child.kill('SIGKILL'); } catch (e) { /* gone */ } } });
     this.spare = this.extracting = this.ytdlpRun = null;
     this.account.close();
+    this.bridge.close();
+    if (this.bridgeChild) { try { this.bridgeChild.child.kill('SIGKILL'); } catch (e) { /* gone */ } this.bridgeChild = null; }
     const rc = this.rc.close();   // the phone remote off and its rule removed, alongside the audio release (4 s exit)
     await Promise.all([this.stop(null), this.stopDownload(), practiceReleased]);
     await rc;
@@ -4323,6 +4510,21 @@ if (require.main === module && process.argv[2] === '--someip-gen') {
         try { q = JSON.parse(input); } catch (e) { return out({ error: 'bad request' }); }
         return ytRequest(q.method, q.url, q.headers, q.body, q.timeoutMs, uplinkLookup(), proxy.fromEnv()).then(out, (e) => out({ error: e.message }));
     });
+} else if (require.main === module && process.argv[2] === '--bridge') {
+    // the bridge child (as the fetch uid): request lines on stdin, their answers on stdout, until stdin closes
+    let open = 0, ended = false;
+    const leave = () => { if (ended && !open) process.stdout.write('', () => process.exit(0)); };
+    process.stdin.setEncoding('utf8');
+    readline.createInterface({ input: process.stdin }).on('line', (l) => {
+        let q;
+        try { q = JSON.parse(l); } catch (e) { return; }
+        const out = (o) => process.stdout.write(JSON.stringify(Object.assign({ rid: q.rid }, o)) + '\n');
+        if (!/^https:\/\//.test(String(q.url))) return out({ error: 'https only' });
+        open++;
+        ytRequest(q.method, q.url, q.headers, q.body, q.timeoutMs, uplinkLookup(), proxy.fromEnv())
+            .then((r) => out({ status: r.status, body: r.body }), (e) => out({ error: e.message }))
+            .then(() => { open--; leave(); });
+    }).on('close', () => { ended = true; leave(); });
 } else if (require.main === module) {
     const d = new Daemon();
     process.on('uncaughtException', (e) => d.fault(e));

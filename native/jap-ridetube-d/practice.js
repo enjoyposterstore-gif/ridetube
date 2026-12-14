@@ -169,4 +169,4 @@ class Practice {
     }
     result(c, correct, heard) { c.correct = correct; c.heard = heard; return this.speak(c); }
 }
-module.exports = { Practice, wav };
+module.exports = { Practice, wav, capture };

@@ -2,7 +2,7 @@
   "id": "jap_ridetube",
   "title": "YouTube",
   "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, video on the player screen. Needs the jap-ridetube-d tool.",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
   "loggingId": "OAA6",
@@ -291,6 +291,12 @@
       "label": "Show Shorts",
       "type": "bool",
       "default": false
+    },
+    {
+      "key": "phone_bridge",
+      "label": "Phone control over the internet (the page on your server)",
+      "type": "bool",
+      "default": true
     },
     {
       "key": "sb_sponsor",
