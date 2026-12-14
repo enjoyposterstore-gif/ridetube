@@ -347,6 +347,15 @@ function scan(s) {
     return r;
 }
 
+// FRAMES_DIR=<dir>: the page's last frame as <dir>/<name>.png, drawn in software from the words the car draws (a look at a layout)
+function snap(hu, name) {
+    if (!process.env.FRAMES_DIR || !hu.lastCv) return;
+    const { Canvas } = require(path.join(hu.kitDir, 'canvas')), { play } = require(path.join(hu.kitDir, 'record'));
+    const src = hu.lastCv, c = new Canvas(src.w || 1600, src.h || 520);
+    play(src.words(), c);
+    fs.writeFileSync(path.join(process.env.FRAMES_DIR, name + '.png'), c.png());
+}
+
 // the app itself, drawn into a renderer stream (preview path of kit/tools/hu-stub.js)
 async function appFrames() {
     const stage = path.join(__dirname, '..', '..', 'dist', 'jap_ridetube');
@@ -2386,6 +2395,7 @@ async function wp12Frames(x) {
     d.send({ ev: 'feed', which: 'home', items: vids('HOMEA', 6), shelves: [{ title: 'One', items: vids('HOMEA', 9) }, { title: 'Two', items: vids('HOMEB', 9) }, { title: 'Three', items: vids('HOMEC', 5) }] });
     d.send({ ev: 'feed', which: 'wl', items: vids('LATER', 6) });
     await sleep(80); await settle();
+    snap(hu, 'home');
     // Home: three shelves (two of them past the screen's edge), Watch later, the rail
     const home = await sweep('Home', ['rail:search', 'rail:hist', vid('HOMEA', 8), vid('HOMEB', 8), vid('HOMEC', 4)]);
     // the knob goes tile to tile from its first turn: no page-wide scroll place, so no frame round the page
@@ -2535,8 +2545,10 @@ async function wp12Frames(x) {
     await openTarget('rail:hist');
     d.send({ ev: 'feed', which: 'hist', items: vids('HISTV', 5) });
     await sleep(80); await settle();
+    snap(hu, 'hist');
     await sweep('History', [vid('HISTV', 4)]);
     await openTarget('rail:search');
+    snap(hu, 'search');
     await sweep('Search', ['search:subs', 'search:wl', 'search:pl', '::type', '::menu', '::clear']);
     // the health check (from the HMI menu): the controller onto the page
     hu.handlers.BTN_HEALTH(); d.send({ ev: 'health', key: 'dns', ok: true, text: 'ok' }); d.send({ ev: 'health', done: true });

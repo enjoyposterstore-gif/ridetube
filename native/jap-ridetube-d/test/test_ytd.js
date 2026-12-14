@@ -2705,8 +2705,9 @@ async function main() {
                 translated++;
                 return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: '["Привет"]' }] } }] }) };
             }
+            if (url.includes('tlang=')) return { status: 200, body: '' };   // (YouTube's translation: not given here)
             const ru = url.includes('lang=ru');
-            assert.ok(url.includes('fmt=json3'));
+            assert.ok(!url.includes('fmt='), 'the apps\' track URLs fetched as given: ' + url);
             return { status: 200, body: JSON.stringify({ events: [{ tStartMs: ru ? 900 : 500,
                 dDurationMs: ru ? 2100 : 1500, segs: [{ utf8: ru ? 'Привет' : 'Hello' }] }] }) };
         } };
@@ -2753,8 +2754,45 @@ async function main() {
         const [en, ru] = await service.learnTracks('testvideo01');
         assert.deepStrictEqual(en, [{ start: 1500, end: 3000, text: 'Hello & welcome' }]);
         assert.deepStrictEqual(ru, []);
-        assert.deepStrictEqual(clients.map((x) => x[1]), [true, false, false]);
+        // the visitor id (/next, WEB), the apps' clients, the TV client with the account then without, the web one
+        assert.deepStrictEqual(clients, [['WEB', false], ['ANDROID', false], ['IOS', false], ['TVHTML5', true], ['TVHTML5', false], ['WEB', false]]);
         assert.deepStrictEqual(await service.voiceSearch('audio/m4a', 'YQ==', 'ru'), { text: 'уроки английского' });
+    });
+
+    await t('gemini without the user\'s key: voice and translations through the phone page\'s server, with the car\'s key only', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
+        let key = null, on = true;
+        const asked = [];
+        service.geminiKey = () => key;
+        service.opts = { ytRequest: async (method, url, headers) => { asked.push(['own', url, headers['x-goog-api-key'] || null]); return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'own key' }] } }] }) }; } };
+        service.bridge = { url: 'https://bridge.example/api.php', load: () => ({ key: 'c'.repeat(32), on }), headers: () => ({ 'X-Car-Key': 'c'.repeat(32), 'User-Agent': 'jap-ridetube-d/x' }),
+            h: { request: async (method, url, headers, body) => {
+                asked.push(['server', url, headers['x-goog-api-key'] || null, headers['X-Car-Key'], !!body.contents[0].parts[0].inlineData]);
+                return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'поиск с сервера' }] } }] }) };
+            } } };
+        assert.deepStrictEqual(await service.voiceSearch('audio/wav', 'YQ==', 'auto'), { text: 'поиск с сервера' });
+        assert.deepStrictEqual(asked.pop(), ['server', 'https://bridge.example/api.php?a=gemini', null, 'c'.repeat(32), true], 'the server\'s address, the car\'s key, never a Gemini key from here');
+        // the user's own key wins
+        key = 'AIza' + 'x'.repeat(35);
+        assert.deepStrictEqual(await service.voiceSearch('audio/wav', 'YQ==', 'auto'), { text: 'own key' });
+        assert.strictEqual(asked.pop()[2], key);
+        // 0.5.19: asked as {speech, text}; no speech heard: no words, whatever the text says
+        let answer = { speech: true, text: '  BMW   M5 review ' }, sent = null;
+        service.opts.ytRequest = async (method, url, headers, body) => { sent = body; return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }) }; };
+        assert.deepStrictEqual(await service.voiceSearch('audio/wav', 'YQ==', 'auto'), { text: 'BMW M5 review' });
+        assert.strictEqual(sent.generationConfig.responseMimeType, 'application/json');
+        assert.deepStrictEqual(sent.generationConfig.responseSchema.required, ['speech', 'text']);
+        assert.match(sent.systemInstruction.parts[0].text, /First decide whether the audio contains intelligible human speech/);
+        answer = { speech: false, text: 'Lego City Undercover' };
+        assert.deepStrictEqual(await service.voiceSearch('audio/wav', 'YQ==', 'auto'), { text: '' }, 'a hum: no made-up words');
+        // no key and the bridge off: none (the car says "key")
+        key = null; on = false;
+        assert.deepStrictEqual(await service.voiceSearch('audio/wav', 'YQ==', 'auto'), { error: 'Add a Gemini API key first' });
+        const said = [];
+        service.emit = (o) => said.push(o);
+        await service.voiceListen('auto');
+        assert.deepStrictEqual(said, [{ ev: 'voice', stage: 'error', error: 'key' }]);
     });
 
     await t('learn: captions from yt-dlp\'s own lookup (no PO token needed), an extract run when none is fresh', async () => {
@@ -2763,7 +2801,7 @@ async function main() {
         const logs = [];
         service.log = (l) => logs.push(l);
         service.opts = { cacheDir: dir, infoMaxMs: 1500000, ytRequest: null };
-        service.account = { token: async () => null, json: async () => { throw Error('InnerTube must not be asked when yt-dlp has the tracks'); } };
+        service.account = { token: async () => null, json: async () => ({ status: 403, j: null }) };   // (InnerTube refuses this car)
         const TT = 'https://www.youtube.com/api/timedtext?v=testvideo01&fmt=json3&lang=';
         const info = { id: 'testvideo01',
             subtitles: { 'en-GB': [{ ext: 'vtt', url: TT + 'en-GB&x=gb' }], en: [{ ext: 'srv1', url: TT + 'en&x=srv' }, { ext: 'json3', url: TT + 'en&x=own' }], live_chat: [{ ext: 'json', url: 'https://www.youtube.com/live_chat' }] },
@@ -2808,10 +2846,74 @@ async function main() {
         fs.writeFileSync(path.join(dir, 'testvideo01', 'stream-info.json'), JSON.stringify(info));
         await service.learnTracks('testvideo01');
         assert.strictEqual(jobs.length, 1, 'stream-info.json read, no extract');
-        // yt-dlp lists no English: the answer is "no English", InnerTube is not asked
+        // yt-dlp lists no English and no player answered: not "no English" (yt-dlp drops tracks that want a PO
+        // token, 0.5.18 said so for every video), the captions could not be loaded
         fs.writeFileSync(path.join(dir, 'testvideo01', 'stream-info.json'), JSON.stringify({ id: 'testvideo01', subtitles: {}, automatic_captions: {} }));
-        const none = await service.learnTracks('testvideo01');
-        assert.deepStrictEqual(none, [[], []]);
+        await assert.rejects(service.learnTracks('testvideo01'), /captions unavailable/);
+    });
+
+    await t('learn: the apps\' clients first (ANDROID with a visitor id): srv3 words, Russian by tlang, the classic XML', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
+        const TT = 'https://www.youtube.com/api/timedtext?v=testvideo01&kind=asr&fmt=srv3&lang=';
+        const asked = [], got = [];
+        let ios = false;
+        service.account = { token: async () => { throw Error('the TV client is not needed'); }, json: async (method, url, body, headers) => {
+            asked.push([url.replace(/\?.*/, ''), body.context.client.clientName, body.context.client.visitorData || null, headers['X-Goog-Visitor-Id'] || null, headers['User-Agent']]);
+            if (/\/next$/.test(url.replace(/\?.*/, ''))) return { status: 200, j: { responseContext: { visitorData: 'CgtWaXNpdG9yMDE%3D' } } };
+            const tracks = body.context.client.clientName === 'ANDROID' && !ios ? [{ languageCode: 'de', kind: 'asr', baseUrl: TT + 'de' }, { languageCode: 'en', kind: 'asr', baseUrl: TT + 'en' }]
+                : body.context.client.clientName === 'IOS' && ios ? [{ languageCode: 'en', baseUrl: 'https://www.youtube.com/api/timedtext?v=testvideo02&lang=en' }] : [];
+            return { status: 200, j: { playabilityStatus: { status: ios && body.context.client.clientName === 'ANDROID' ? 'LOGIN_REQUIRED' : 'OK' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } } } };
+        } };
+        service.opts = { ytRequest: async (method, url, headers) => {
+            got.push([url, headers['User-Agent']]);
+            if (url.includes('testvideo02')) return { status: 200, body: '<?xml version="1.0" encoding="utf-8" ?><transcript><text start="1.5" dur="2.25">It&amp;#39;s &amp;quot;here&amp;quot;</text><text start="4" dur="1">and   now</text></transcript>' };
+            const ru = url.includes('tlang=ru');
+            return { status: 200, body: '<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body>'
+                + '<p t="1600" d="5760" w="1"><s>' + (ru ? 'Сегодня' : 'Today,') + '</s><s t="400"> ' + (ru ? 'мы' : 'we&#39;re') + '</s></p>'
+                + '<p t="7350" d="10" w="1" a="1">\n</p><p t="10480" d="4620" w="1">[music]</p></body></timedtext>' };
+        } };
+        const [en, ru] = await service.learnTracks('testvideo01');
+        assert.deepStrictEqual(en, [{ start: 1600, end: 7360, text: "Today, we're" }, { start: 10480, end: 15100, text: '[music]' }]);
+        assert.deepStrictEqual(ru, [{ start: 1600, end: 7360, text: 'Сегодня мы' }, { start: 10480, end: 15100, text: '[music]' }]);
+        assert.deepStrictEqual(asked.map((a) => a.slice(0, 2)), [['https://www.youtube.com/youtubei/v1/next', 'WEB'], ['https://www.youtube.com/youtubei/v1/player', 'ANDROID']]);
+        assert.deepStrictEqual(asked[1].slice(2), ['CgtWaXNpdG9yMDE%3D', 'CgtWaXNpdG9yMDE%3D', 'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip'], 'the visitor id in the context and the header, the app\'s user agent');
+        assert.strictEqual(got[0][0], TT + 'en', 'English (not the German track), its URL as given (srv3)');
+        assert.ok(got[1][0] === TT + 'en&tlang=ru' && got.every((g) => /^com\.google\.android/.test(g[1])), 'Russian: YouTube\'s translation of that track, as the app');
+        // ANDROID wants a login now: iOS gives the track; the classic XML (seconds, entities escaped twice)
+        ios = true; asked.length = 0; got.length = 0;
+        const [en2] = await service.learnTracks('testvideo02');
+        assert.deepStrictEqual(asked.map((a) => a[1]), ['ANDROID', 'IOS'], 'the visitor id kept (no /next again), ANDROID then iOS');
+        assert.deepStrictEqual(en2, [{ start: 1500, end: 3750, text: 'It\'s "here"' }, { start: 4000, end: 5000, text: 'and now' }]);
+    });
+
+    await t('learn: the transcript panel when no player answers; listed tracks that never load are an error', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
+        service.opts = { ytRequest: async () => ({ status: 403, body: '' }) };
+        let panel = null, listed = false;
+        const seg = (ts, text) => ({ macroMarkersPanelItemViewModel: { item: { timelineItemViewModel: { contentItems: [{ transcriptSegmentViewModel: { simpleText: text, timestamp: ts } }] } } } });
+        service.account = { token: async () => null, json: async (method, url, body) => {
+            if (/get_panel/.test(url)) { panel = body; return { status: 200, j: { content: { items: [seg('0:05', 'Built for   you.'), seg('0:01', 'Today we launch.'), seg('1:02:03', 'Late &amp; long')] } } }; }
+            if (listed && /player/.test(url)) return { status: 200, j: { playabilityStatus: { status: 'OK' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: 'en', baseUrl: 'https://www.youtube.com/api/timedtext?lang=en' }] } } } };
+            return { status: 403, j: null };
+        } };
+        const [en, ru] = await service.learnTracks('DqJv5m-Tr6s');
+        assert.strictEqual(panel.panelId, 'PAmodern_transcript_view');
+        assert.strictEqual(panel.params, 'qgkPCgtEcUp2NW0tVHI2cxgC', 'field 149 { 1: the id, 3: 2 } (as YouTube\'s own page sends it)');
+        assert.deepStrictEqual(en, [{ start: 1000, end: 5000, text: 'Today we launch.' }, { start: 5000, end: 3723000, text: 'Built for you.' }, { start: 3723000, end: 3728000, text: 'Late & long' }]);
+        assert.deepStrictEqual(ru, []);
+        // a player lists English, but its URL answers nothing (the PO token): the panel's English is used
+        listed = true; panel = null;
+        assert.strictEqual((await service.learnTracks('DqJv5m-Tr6s'))[0].length, 3);
+        // a Russian video's panel is not English captions: an error, not Russian text as English
+        service.account.json = async (method, url, body) => (/get_panel/.test(url) ? { status: 200, j: { items: [seg('0:01', 'Привет всем, это видео на русском')] } } : { status: 403, j: null });
+        await assert.rejects(service.learnTracks('DqJv5m-Tr6s'), /captions unavailable/);
+        // a player that answered with no English: "no English", the panel not asked
+        panel = null;
+        service.account.json = async (method, url, body) => { if (/get_panel/.test(url)) panel = body; return { status: 200, j: { playabilityStatus: { status: 'OK' } } }; };
+        assert.deepStrictEqual(await service.learnTracks('DqJv5m-Tr6s'), [[], []]);
+        assert.strictEqual(panel, null);
     });
 
     await t('learn: the watch page\'s player response read whole, the script after it left out', async () => {

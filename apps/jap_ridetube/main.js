@@ -80,6 +80,7 @@ const VID = 1, VPATH = process.env.MGU_YT_VIDEO || '/dev/shm/mgu-video-ridetube'
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
+const RAIL_ITEM = 84, EDGE = 40;                         // where the kit runs the screen: a rail entry's width; the tiles' right margin
 let RX = 0, FILL = false, RAIL_W = RAIL0, X0 = TILE_X;                 // inset() moves both right of the HMI's back arrow column
 let TW = 320, TH = 180, PITCH = 348;                     // tiles: 16:9 thumbs, four a row, the fifth peeking (inset())
 const PER_ROW = 4;
@@ -283,7 +284,8 @@ mgu.run({
 
         /* ---------- voice search on the car's own microphone (cap voice_car, service 0.5.18) ---------- */
         // the Search page's Voice search tile (and the phone's): the service pauses the video, records 6 s, Gemini (the
-        // key on the Phone remote page) writes it down; the words are searched as typed ones. An older service: the phone page
+        // user's key from the Phone remote page; without one, service 0.5.19: the owner's server through the phone bridge)
+        // writes it down; the words are searched as typed ones. An older service: the phone page
         let voiceAt = 0;
         function voiceStart() {
             if (!model.can('voice_car')) { if (remote && model.can('remote')) { show('remote'); remote.refresh(); } return; }
@@ -1116,18 +1118,21 @@ mgu.run({
             if (cv.own && (model.can('dictionary') || words.length)) rail.push(['english', 'English', (c, x, y, ink) =>
                 c.text('EN', x, y + 7, 21, ink, { literal: true, font: 'bold', align: 'center' })]);
             const items = cv.own && model.active() ? rail.concat([PLAYING]) : rail;
-            // where the kit runs the screen the entries share the whole strip, top to bottom (20/11: Badre saw an empty band
-            // above Search); under the HMI's tabs they start below them, as before
-            const n = items.length, pitch = cv.own ? bottom / n : Math.min(100, (bottom - 156) / (n - 1));
+            // where the kit runs the screen: a compact column from the top (12; 20/11: no empty band above Search), the
+            // entries up to 100 apart; with the HMI's back column a panel from the screen's edge holds them (inset());
+            // under the HMI's tabs they start below them, as before
+            const n = items.length, pitch = cv.own ? Math.min(100, (bottom - 24) / n) : Math.min(100, (bottom - 156) / (n - 1));
+            const panel = cv.own && RX > 0, left = 16 + RX, wide = panel ? RAIL_ITEM : 92, inner = panel ? '#1b1b1b' : C.bg;
+            if (panel) { cv.fillRect(0, 0, RAIL_W, bottom, '#161616'); cv.fillRect(RAIL_W - 1, 0, 1, bottom, '#242424'); }
             items.forEach(([m, name, glyph], i) => {
-                const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : C.bg, c = on ? '#ffffff' : C.dim;
-                const height = Math.min(84, pitch), top = cy + 4 - height / 2;
-                if (on) { cv.roundRect(18 + RX, top, 90, height, 16, bg); cv.roundRect(18 + RX, cy - 14, 5, 28, 2.5, C.red); }
-                if (cv.own && focusKey === 'rail:' + m) cv.strokeRoundRect(14 + RX, top, 98, height, 16, 3, '#ffffff');
+                const cx = left + wide / 2, cy = cv.own ? 12 + Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : inner, c = on ? '#ffffff' : C.dim;
+                const height = Math.min(84, pitch - 6), top = cy + 4 - height / 2;
+                if (on) { cv.roundRect(left + 2, top, wide - 2, height, 16, bg); cv.roundRect(left + 2, cy - 14, 5, 28, 2.5, C.red); }
+                if (cv.own && focusKey === 'rail:' + m) cv.strokeRoundRect(left - 2, top, wide + 6, height, 16, 3, '#ffffff');
                 glyph(cv, cx, cy - 8, c, bg);
-                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
+                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, wide - 4, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
-                if (cv.own) cv.target(16 + RX, cy + 4 - th / 2, 92, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
+                if (cv.own) cv.target(left, cy + 4 - th / 2, wide, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
             });
         }
 
@@ -1369,7 +1374,7 @@ mgu.run({
                 // every tile a target (the knob enters a row at its first tile, whatever its offset), the ones in view drawn
                 for (let i = 0; i < n; i++) {
                     const r = row.items[i], x = X0 + (i - off) * PITCH, key = letter + ':' + ri + ':' + r.id;
-                    if (shown && i >= off - 1 && i <= off + PER_ROW && x + TW > RAIL_W && x < W) (row.chan || r.act ? drawChan : row.pl ? drawPlTile : drawTile)(cv, r, x, ty, key);
+                    if (shown && i >= off - 1 && i <= off + PER_ROW && x + TW > RAIL_W && x < (RX ? W - EDGE : W)) (row.chan || r.act ? drawChan : row.pl ? drawPlTile : drawTile)(cv, r, x, ty, key);
                     const run = r.act ? () => r.act() : row.chan ? () => openChannel(r) : row.pl ? () => openPlaylist(r) : () => play(r.id, r, row.all);
                     if (cv.own) { cv.target(x - 10, ty - 10, TW + 20, TILE_H + 16, run, key, 18); where[key] = { ri, i }; }
                 }
@@ -1424,10 +1429,16 @@ mgu.run({
             // taps start at touchX (the kit: 0 where the renderers give fill apps the back column, else HMI.left)
             const fill = !!(pl && pl.scale && pl.ox === 0 && pl.oy === 0), tx = pl && pl.touchX !== undefined ? pl.touchX : HMI.left;
             RX = pl && pl.scale ? Math.max(0, Math.ceil((tx - pl.ox) / pl.scale) + 4 - 16) : 0;   // (16: the rail's targets' left)
-            FILL = fill || RX > 0; RAIL_W = RAIL0 + RX; X0 = TILE_X + RX; MID = (RAIL_W + W) / 2;
+            FILL = fill || RX > 0;
+            // the HMI keeps its back column: the rail is a panel from the screen's edge (the column inside it, so no
+            // empty band left of the rail), its entries right of the column; the tiles 24 px right of the panel
+            RAIL_W = RX ? 16 + RX + RAIL_ITEM + 10 : RAIL0; X0 = RX ? RAIL_W + 24 : TILE_X; MID = (RAIL_W + W) / 2;
             // fill: the whole screen is the app's, so the page starts near the top and four tiles reach the right edge
-            // (W - 16; a shelf's next arrow sits over the fourth tile); otherwise four tiles and the fifth peeking
-            if (fill && !RX) { TOP = 12; TW = 342; TH = 192; PITCH = 368; } else if (RX) { TOP = 12; TW = 328; TH = 184; PITCH = 354; } else { TOP = 38; TW = 320; TH = 180; PITCH = 348; }
+            // (W - 16; a shelf's next arrow sits over the fourth tile); otherwise four tiles and the fifth peeking.
+            // With the back column: four tiles EDGE from the right edge, the same gap between them as after the rail
+            if (fill && !RX) { TOP = 12; TW = 342; TH = 192; PITCH = 368; }
+            else if (RX) { TOP = 12; PITCH = Math.floor((W - EDGE - X0 + 24) / PER_ROW); TW = PITCH - 24; TH = Math.round(TW * 9 / 16); }
+            else { TOP = 38; TW = 320; TH = 180; PITCH = 348; }
             TILE_H = TH + 98;
         }
         function say(cv, msg, sub) {
