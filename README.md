@@ -2,7 +2,7 @@
 
 <img src="docs/media/idrive-g05.gif" alt="RideTube on the iDrive screen of a BMW X5 (G05)" width="820">
 
-# RideTube
+# YouTube
 
 **YouTube videos on the BMW iDrive 7 head unit, played by the car itself.**<br>
 An experimental, unofficial video client for the MGU.
@@ -55,7 +55,7 @@ Details: [docs/GUIDE.md](docs/GUIDE.md#features).
 - Installed for you as requirements, so keep their sources in the Store: from the Store's own source, the renderer `mgu-render` 0.6.11 or newer, `mgu-deploy` 0.7.0 and `mgu-python` 1.0.2; from the Store's default `cauliflowermossgrape/idrive7-apps` source, the controller gate `mgu-inputgate` 1.0.0.
 
 
-> This fork is branded **YouTube MGU**. For its change log, build and publication status, see [the fork documentation](docs/YOUTUBE-MGU.md).
+> This unofficial fork is displayed as **YouTube**. For its change log, build and publication status, see [the fork documentation](docs/YOUTUBE-MGU.md).
 
 ## Install
 

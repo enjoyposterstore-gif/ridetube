@@ -93,7 +93,7 @@ const SEARCH_MS = 8000;                                  // a search with no ans
 const SUGGEST = ['Music', 'News', 'Cars', 'Podcasts', 'Comedy', 'Trailers'];
 const SLOTS = ['BTN_S1', 'BTN_S2', 'BTN_S3', 'BTN_S4', 'BTN_S5', 'BTN_S6'];
 const TABS = ['home', 'subs', 'wl', 'pl'];
-const NAMES = { home: 'Home', subs: 'Subscriptions', wl: 'Watch later', pl: 'Playlists', list: 'Playlist', results: 'Results', hist: 'History', health: 'Health check', remote: 'Phone remote', library: 'Library' };
+const NAMES = { home: 'Home', subs: 'Subscriptions', wl: 'Watch later', pl: 'Playlists', list: 'Playlist', results: 'Results', hist: 'History', health: 'Health check', remote: 'Phone remote', library: 'Library', english: 'English' };
 const FEED_MS = 15000;                                   // a feed with no answer by then is an error on screen
 const SIGNIN_URL = 'https://www.google.com/device';
 const APP_VERSION = String(mgu.SPEC.version).split('-')[0];   // (a localized build's "0.3.12-zh.cn.4": the release's)
@@ -160,6 +160,7 @@ mgu.run({
         const backKey = {};                              // page -> the tile the controller was on when it was left
         let clockSeen = false, clockFrom = 'home';   // the wrong-clock warning: shown once this app session, left from there
         function show(m) {
+            if (m !== 'english' && mode === 'english') { practice.end(); englishTab = 'dictionary'; }
             if (mode === 'clock' && m !== 'clock') clockSeen = true;
             if (m !== mode) { dirty = true; if (laid.mode === mode && laid.where[focusKey]) backKey[mode] = focusKey; }   // (a tile of this page)
             mode = m;
@@ -170,11 +171,70 @@ mgu.run({
             show(m);
             if (backKey[m] && ctx.focus) ctx.focus(backKey[m]);
         }
+        const dictionaryPath = path.join(ctx.dataDir, 'english-dictionary.json');
+        let words = [], wordsPage = 0, wordRequest = 0, pendingWord = null, wordNotice = '';
+        const wordKey = (word) => word.toLowerCase().replace(/’/g, "'");
+        let englishTab = 'dictionary';
+        function writeWords(updated) {
+            const tmp = dictionaryPath + '.tmp';
+            fs.writeFileSync(tmp, JSON.stringify(updated) + '\n', { mode: 0o600 });
+            fs.renameSync(tmp, dictionaryPath);
+            words = updated;
+        }
+        const practice = require('./practice')({ words: () => words, hasKey: () => model.gemini,
+            hasRemote: () => model.can('remote'), openRemote: () => { show('remote'); remote.refresh(); },
+            available: () => model.can('practice'), send: (m) => ctl.send(m), redraw: () => { dirty = true; kick(); },
+            mark: (word, known) => {
+                const updated = words.map((e) => wordKey(e.word) === wordKey(word) ? Object.assign({}, e, { known, reviewed: Date.now() }) : e);
+                try { writeWords(updated); return true; } catch (e) { return false; }
+            } });
+        try {
+            const saved = JSON.parse(fs.readFileSync(dictionaryPath, 'utf8'));
+            if (Array.isArray(saved)) words = saved.filter((e) => e && typeof e.word === 'string' && typeof e.text === 'string').slice(0, 2000);
+        } catch (e) { /* An empty dictionary has no file. */ }
+        function wordDone(m) {
+            if (!pendingWord || m.request !== pendingWord.request || m.word !== pendingWord.word) return;
+            clearTimeout(pendingWord.timer);
+            pendingWord = null;
+            if (m.error || typeof m.text !== 'string' || !m.text.trim()) {
+                wordNotice = m.error === 'key' ? 'Для словаря нужен ключ Gemini' : 'Не удалось перевести слово';
+                return;
+            }
+            const updated = [{ word: m.word, text: m.text }].concat(words).slice(0, 2000);
+            try {
+                writeWords(updated);
+                wordsPage = 0;
+                wordNotice = 'Сохранено: ' + m.word + ' — ' + m.text;
+            } catch (e) { wordNotice = 'Не удалось сохранить слово'; }
+        }
+        function saveWord(word, context) {
+            if (pendingWord) return;
+            const existing = words.find((e) => wordKey(e.word) === wordKey(word));
+            if (existing) { wordNotice = existing.word + ' — ' + existing.text; return; }
+            const request = ++wordRequest;
+            if (!ctl.send({ cmd: 'dictionary', request, word, context: context.slice(0, 600) })) {
+                wordNotice = 'Служба RideTube недоступна';
+                return;
+            }
+            const timer = setTimeout(() => {
+                pendingWord = null;
+                wordNotice = 'Не удалось перевести слово';
+                dirty = true;
+            }, 22000);
+            pendingWord = { request, word, timer };
+            wordNotice = 'Перевод: ' + word + '…';
+        }
         let remote = null;   // the phone remote page (cap remote; below, with the other pages)
         ctl.on('up', () => { model.setConnected(true); changed(); });
-        ctl.on('down', () => { lesson = null; model.setConnected(false); if (remote) remote.down(); changed(); });
+        ctl.on('down', () => { lesson = null; phrase = null; practice.end(); model.setConnected(false); if (remote) remote.down(); changed(); });
         ctl.on('msg', (m) => {
             model.onMsg(m);
+            if (m.ev === 'dictionary') wordDone(m);
+            if (m.ev === 'practice') practice.update(m);
+            if (m.ev === 'phrases' && phrase && m.id === phrase.id && m.session === phrase.session) {
+                if (m.error) { phrase = null; wordNotice = m.error === 'no_en' ? 'Нет английских субтитров' : 'Не удалось открыть фразы'; }
+                else phrase = m;
+            }
             if (m.ev === 'learn' && lesson && lesson.id === m.id && lesson.start === m.start) { lesson = m; dirty = true; }
             if (m.ev === 'hello') model.loop(repeatOn());   // Repeat holds per connection on the service: said again on each hello
             if (remote) remote.onMsg(m);
@@ -205,8 +265,13 @@ mgu.run({
         const flash = (text) => { note = { text, until: Date.now() + 4000 }; dirty = true; };
         let toResults = false;                       // a search just run: its results brought into view when they come
         const page = require('./search')({ settings, legacy: path.join(ctx.dataDir, 'recent.json'), model, t: translate, whole, message,
-            moving: () => parked.moving(), type: () => typeSearch(true), run: (q) => search(q), menu: () => ui.open('MAIN'), flash,
-            changed: () => { showSlots(); dirty = true; }, glyphs: () => ({ KEYS, ALL, X: (cv, x, y, c) => xGlyph(cv, x, y, 22, c) }) });
+            moving: () => parked.moving(), type: () => typeSearch(true), run: (q) => search(q), menu: () => ui.open('MAIN'), voice: () => { show('remote'); remote.refresh(); }, flash,
+            changed: () => { showSlots(); dirty = true; }, glyphs: () => ({ KEYS, ALL, MIC: (cv, x, y, c) => {
+                cv.roundRect(x - 13, y - 34, 26, 49, 13, c);
+                cv.arc(x, y + 2, 22, 27, 0, 180, c);
+                cv.line(x, y + 27, x, y + 37, 4, c);
+                cv.line(x - 13, y + 37, x + 13, y + 37, 4, c);
+            }, X: (cv, x, y, c) => xGlyph(cv, x, y, 22, c) }) });
         let suggestions = SUGGEST.map(translate);
         const slots = () => { const recent = page.list(); return recent.concat(suggestions.filter((s) => recent.indexOf(s) < 0)).slice(0, SLOTS.length); };
         const showSlots = () => slots().forEach((s, i) => ui.text(SLOTS[i], s, 0, 'Text', { literal: true }));
@@ -600,14 +665,23 @@ mgu.run({
             held = null;
             if (was) {                                            // let go (or turned the other way)
                 clearTimeout(was.wait); clearInterval(was.rep);
-                if (!was.steps) {                                 // a tap: skip
+                if (was.study) {
+                    if (studyWheel() === was.study) {
+                        if (was.study === 'practice') practice.wheel(was.dir);
+                        else phraseAction(was.dir);
+                        dirty = true;
+                    }
+                } else if (!was.steps && !studyWheel()) {
                     log.info('steering wheel: ' + was.dir);
                     const stay = mode !== 'player';
                     if (was.dir === 'next') wheelNext(stay); else skipPrev(stay);
                     changed();
                 }
             }
-            if (!dir || !steerable()) return;
+            if (!dir) return;
+            const study = studyWheel();
+            if (study) { held = { dir, study }; return; }
+            if (!steerable()) return;
             const h = held = { dir, steps: 0, wait: null, rep: null };
             h.wait = setTimeout(() => { if (held !== h) return; log.info('steering wheel: seek ' + dir); holdStep(); h.rep = setInterval(holdStep, HOLD_STEP_MS); }, HOLD_MS);
         }
@@ -769,10 +843,23 @@ mgu.run({
         // place in the last frame (overlay px), paneDrag: a finger scrolling it. Nothing paid is asked by itself: a
         // summary on the user's Gemini key only when its question is tapped
         let lesson = null;
+        let phrase = null, phraseSession = 0;
+        function studyWheel() {
+            if (!ui.isVisible('VIEW') || (ui.hasFocus && !ui.hasFocus('VIEW'))) return null;
+            if (mode === 'english' && englishTab === 'practice' && practice.active()) return 'practice';
+            return mode === 'player' && paneMode === 'learn' && phrase && phrase.id === model.id ? 'phrases' : null;
+        }
+        function phraseAction(action) {
+            if (action === 'on') { phrase = { id: model.id, session: ++phraseSession }; wordNotice = ''; }
+            if (!phrase) return;
+            const ok = ctl.send({ cmd: 'phrases', id: phrase.id, session: phrase.session, action });
+            if (!ok || action === 'off') phrase = null;
+            dirty = true;
+        }
         let paneMode = null, paneTop = 0, paneBody = null, paneDrag = null;
         const canPane = (m) => (m === 'learn' || (m === 'ask' ? model.can('ask') || model.can('summary') : model.can('comments')));
         const paneShown = () => !!paneMode && mode === 'player' && !!model.id && canPane(paneMode);
-        function togglePane(m) { if (m === 'learn') lesson = null; paneMode = paneMode === m ? null : m; paneTop = 0; }
+        function togglePane(m) { if (phrase) phraseAction('off'); if (m === 'learn') { lesson = null; wordNotice = ''; } paneMode = paneMode === m ? null : m; paneTop = 0; }
         let ovUntil = 0;
         function wake() { ovUntil = Date.now() + OVERLAY_MS; dirty = true; kick(); }
         // the overlay's -10 s / +10 s (#18): a tap (finger or controller press) seeks 10 s; held SKIP_HOLD_MS the
@@ -799,8 +886,8 @@ mgu.run({
             wake();
         };
         // it stays while there is no moving picture to look at
-        const pinned = () => model.state !== 'playing' || !videoShown || !!askSeg() || !!scrub || !!model.resumedNow(Date.now()) || !!paneBody;   // (paneBody: the pane drawn in the last frame)
-        const overlay = () => pinned() || Date.now() < ovUntil || paneMode === 'learn';
+        const pinned = () => (model.state !== 'playing' && !(phrase && phrase.held && model.state === 'paused')) || !videoShown || !!askSeg() || !!scrub || !!model.resumedNow(Date.now()) || !!paneBody;
+        const overlay = () => pinned() || Date.now() < ovUntil;
         // a tap beside the controls (no target): hides them
         if (ctx.onTap) ctx.onTap(() => { if (mode === 'player' && !pinned() && overlay()) { ovUntil = 0; dirty = true; } });
         // the controller pushed left in the player: back to the list it came from; pushed left at a channel's
@@ -809,6 +896,7 @@ mgu.run({
             if (mode === 'player') { goBack(browse); return true; }
             if (mode === 'channel' && edge) { goBack(chanFrom); return true; }
             if (mode === 'list' && edge) { goBack('pl'); return true; }
+            if (edge && SEARCH_LINKS.some((link) => link[0] === mode)) { goBack('results'); return true; }
             // the question pages: as their Cancel (logs) or OK (the clock warning)
             if (mode === 'logs') { if (!model.logs || model.logs.state !== 'sending') { model.dropLogs(); goBack(logsFrom); } return true; }   // (sending: stays for the code)
             if (mode === 'clock') { goBack(clockFrom); return true; }
@@ -823,6 +911,8 @@ mgu.run({
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
             const want = mode === 'player' && shown;
+            if (phrase && (!want || phrase.id !== model.id || paneMode !== 'learn' || !['playing', 'paused'].includes(model.state))) phraseAction('off');
+            if (!shown && practice.active()) practice.end();
             model.setWantVideo(want);
             // the file ytdec writes; a new one (ytdec restarted) is named to the renderer again
             let cur = null;
@@ -913,19 +1003,25 @@ mgu.run({
             [0, 1, 2].forEach((i) => cv.roundRect(x - 18 * k, y + (i * 10 - 15) * k, (i === 2 ? 15 : 27) * k, 4 * k, 2 * k, c));
             tri(cv, x + 9 * k, y + 8 * k, 16 * k, c);
         };
-        /* the left rail: Search, Home, Subscriptions, Watch later, Playlists */
+        /* The rail and the account shortcuts in Search share the same navigation actions. */
         const RAIL = [
             ['search', 'Search', (cv, x, y, c) => { cv.arc(x - 4, y - 4, 9, 12.5, 0, 360, c); cv.line(x + 4.5, y + 4.5, x + 14, y + 14, 4.5, c); }],
             ['home', 'Home', (cv, x, y, c, bg) => {
                 cv.quad([[x, y - 18], [x + 19, y - 1], [x - 19, y - 1], [x, y - 18]], c);
                 cv.fillRect(x - 13, y - 3, 26, 19, c); cv.fillRect(x - 4, y + 6, 8, 10, bg);
             }],
+        ];
+        const SEARCH_LINKS = [
             ['subs', 'Subscriptions', (cv, x, y, c, bg) => {
                 cv.roundRect(x - 11, y - 18, 22, 3, 1.5, c); cv.roundRect(x - 15, y - 12, 30, 3, 1.5, c);
                 cv.roundRect(x - 18, y - 6, 36, 24, 5, c); tri(cv, x + 1, y + 6, 12, bg);
             }],
             ['wl', 'Watch later', (cv, x, y, c) => { cv.arc(x, y, 14, 17.5, 0, 360, c); cv.line(x, y + 1, x, y - 9, 3.5, c); cv.line(x, y, x + 7, y + 5, 3.5, c); }],
             ['pl', 'Playlists', (cv, x, y, c) => listGlyph(cv, x, y, 36, c)],
+            ['library', 'Library', (cv, x, y, c) => {
+                cv.line(x, y - 17, x, y + 3, 5, c); cv.polyline([[x - 10, y - 6], [x, y + 5], [x + 10, y - 6]], 5, c);
+                cv.roundRect(x - 17, y + 11, 34, 5, 2.5, c);
+            }, 'download'],
         ];
         // rail entries of later packages: [mode, name, glyph, cap], shown when the service has the cap (none yet)
         const RAIL_MORE = [
@@ -933,27 +1029,26 @@ mgu.run({
                 cv.arc(x, y, 14, 17.5, 20, 300, c); cv.quad([[x - 22, y - 5], [x - 7, y - 6], [x - 15, y - 17], [x - 22, y - 5]], c);
                 cv.line(x, y + 1, x, y - 8, 3.5, c); cv.line(x, y, x + 6, y + 4, 3.5, c);
             }, 'hist'],
-            ['library', 'Library', (cv, x, y, c) => {             // an arrow down onto a tray: on this car
-                cv.line(x, y - 17, x, y + 3, 5, c); cv.polyline([[x - 10, y - 6], [x, y + 5], [x + 10, y - 6]], 5, c);
-                cv.roundRect(x - 17, y + 11, 34, 5, 2.5, c);
-            }, 'download'],
         ];
         // pages of later packages: mode -> draw(cv), dispatched by render
         const PAGES = {};
         // while something plays: back to the player (the bar's Now playing, where the kit runs the screen)
         const PLAYING = ['player', 'Playing', (cv, x, y, c) => { [10, 20, 14].forEach((h, k) => cv.roundRect(x - 15 + k * 11, y + 8 - h, 8, h + 8, 2, c)); }];
-        const railSel = () => (mode === 'results' ? 'search' : mode === 'channel' ? 'subs' : mode === 'list' ? 'pl' : mode === 'signin' ? 'home' : mode);   // the entry lit
+        const railSel = () => (['results', 'subs', 'wl', 'pl', 'library', 'channel', 'list'].indexOf(mode) >= 0 ? 'search' : mode === 'signin' ? 'home' : mode);
         function drawRail(cv) {
             const sel = railSel(), bottom = H + (cv.own ? cv.extra : 0);
             const rail = RAIL.concat(RAIL_MORE.filter((r) => model.can(r[3])));
+            if (cv.own && (model.can('dictionary') || words.length)) rail.push(['english', 'English', (c, x, y, ink) =>
+                c.text('EN', x, y + 7, 21, ink, { literal: true, font: 'bold', align: 'center' })]);
             const items = cv.own && model.active() ? rail.concat([PLAYING]) : rail;
             // where the kit runs the screen the entries share the whole strip, top to bottom (20/11: Badre saw an empty band
             // above Search); under the HMI's tabs they start below them, as before
             const n = items.length, pitch = cv.own ? bottom / n : Math.min(100, (bottom - 156) / (n - 1));
             items.forEach(([m, name, glyph], i) => {
                 const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : C.bg, c = on ? '#ffffff' : C.dim;
-                if (cv.own && focusKey === 'rail:' + m) cv.strokeRoundRect(14 + RX, cy - Math.min(42, pitch / 2), 98, Math.min(84, pitch), 16, 3, '#ffffff');
-                if (on) { cv.roundRect(18 + RX, cy - 38, 90, 84, 16, bg); cv.roundRect(18 + RX, cy - 14, 5, 28, 2.5, C.red); }
+                const height = Math.min(84, pitch), top = cy + 4 - height / 2;
+                if (on) { cv.roundRect(18 + RX, top, 90, height, 16, bg); cv.roundRect(18 + RX, cy - 14, 5, 28, 2.5, C.red); }
+                if (cv.own && focusKey === 'rail:' + m) cv.strokeRoundRect(14 + RX, top, 98, height, 16, 3, '#ffffff');
                 glyph(cv, cx, cy - 8, c, bg);
                 cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
@@ -1014,6 +1109,44 @@ mgu.run({
                 .concat(model.resume.length ? [{ title: translate('Continue watching'), items: model.resume }] : []);
             if (!secs.length) return say(cv, translate('Nothing on this car yet'), translate('Download a video in the player to watch it with no internet'));
             drawPage(cv, secs);
+        };
+        PAGES.english = (cv) => {
+            const width = W - X0 - 45, y = TOP + 40, bottom = H + (cv.own ? cv.extra : 0) - 66;
+            const button = (key, label, x, ty, w, act, selected) => {
+                cv.roundRect(x, ty, w, 54, 12, selected ? '#493344' : C.ph);
+                if (focusKey === key) cv.strokeRoundRect(x, ty, w, 54, 12, 3, '#ffffff');
+                cv.text(label, x + w / 2, ty + 35, 23, '#ffffff', { literal: true, font: 'bold', align: 'center' });
+                cv.target(x, ty, w, 54, act, key, 12);
+            };
+            ['dictionary', 'practice'].forEach((tab, i) => button('english:' + tab, i ? 'Тренировка' : 'Словарь', X0 + i * 240, TOP, 224, () => {
+                if (tab !== englishTab) { practice.end(); englishTab = tab; dirty = true; }
+            }, tab === englishTab));
+            if (englishTab === 'practice') {
+                practice.draw((s, dy, size) => cv.text(fit(cv, s, size, width, LIT), X0, TOP + dy, size, C.text, LIT),
+                    (key, label, col, dy, fn) => button('practice:' + key, label, X0 + col * 295, TOP + dy, 280, fn));
+                return;
+            }
+            const limit = Math.max(1, Math.floor((bottom - y - 47) / 62));
+            const lastPage = Math.max(0, Math.ceil(words.length / limit) - 1);
+            wordsPage = Math.min(wordsPage, lastPage);
+            if (!words.length) {
+                cv.text('Нажмите на слово в субтитрах Learn English, чтобы сохранить его здесь.', X0, y + 58, 24, C.dim, LIT);
+                return;
+            }
+            words.slice(wordsPage * limit, (wordsPage + 1) * limit).forEach((entry, i) => {
+                const row = y + 47 + i * 62;
+                cv.roundRect(X0, row, width, 52, 10, C.ph);
+                cv.text(fit(cv, entry.word, 24, width * 0.34, LITB), X0 + 18, row + 34, 24, '#ffffff', LITB);
+                cv.text(fit(cv, entry.text, 24, width * 0.46, LIT), X0 + width * 0.37, row + 34, 24, C.text, LIT);
+                if (typeof entry.known === 'boolean') cv.text(entry.known ? 'Знаю' : 'На повтор', X0 + width * 0.85, row + 34, 21, entry.known ? '#86d7ac' : C.amber, LIT);
+            });
+            if (lastPage) cv.text((wordsPage + 1) + ' / ' + (lastPage + 1), X0 + 90, bottom + 36, 22, C.dim, LIT);
+            for (const [step, x, key, label] of [[-1, X0, 'dictionary:prev', '‹'], [1, X0 + 190, 'dictionary:next', '›']]) {
+                if (wordsPage + step < 0 || wordsPage + step > lastPage) continue;
+                cv.roundRect(x, bottom, 64, 54, 12, focusKey === key ? '#444444' : C.ph);
+                cv.text(label, x + 32, bottom + 38, 34, '#ffffff', { literal: true, align: 'center' });
+                cv.target(x, bottom, 64, 54, () => { wordsPage += step; dirty = true; }, key, 12);
+            }
         };
         PAGES.signin = (cv) => (model.connected ? drawSignIn(cv) : say(cv, OFF, OFF2));
 
@@ -1133,15 +1266,15 @@ mgu.run({
             });
             return { rows, h: y };
         }
-        function drawPage(cv, sections) {
-            const st = vs(mode), bottom = H + (cv.own ? cv.extra : 0), viewH = bottom - TOP, L = layout(sections);
+        function drawPage(cv, sections, top = TOP) {
+            const st = vs(mode), bottom = H + (cv.own ? cv.extra : 0), viewH = bottom - top, L = layout(sections);
             st.max = Math.max(0, L.h - viewH);
             st.sy = Math.max(0, Math.min(st.max, st.sy));
             const where = {}, letter = mode[0];
-            const ys = L.rows.map((r) => TOP + r.y - st.sy);
-            const vis = L.rows.map((r, i) => ys[i] + r.h > TOP && ys[i] < bottom);
+            const ys = L.rows.map((r) => top + r.y - st.sy);
+            const vis = L.rows.map((r, i) => ys[i] + r.h > top && ys[i] < bottom);
             const after = [];
-            cv.clip(RAIL_W, TOP, W - RAIL_W, bottom - TOP);
+            cv.clip(RAIL_W, top, W - RAIL_W, bottom - top);
             L.rows.forEach((row, ri) => {
                 const y = ys[ri], shown = vis[ri], n = row.items.length, ty = y + (row.title ? HEAD_H : 0);
                 if (row.title && shown) {
@@ -1181,7 +1314,12 @@ mgu.run({
             const vid = /^[a-z]+:\d+:([A-Za-z0-9_-]{11})$/.exec(key || '');
             const lw = laid.mode === mode && laid.where[key], lr = lw && laid.rows[lw.ri].items[lw.i];
             if (vid && !(lr && lr.live)) dwell = setTimeout(() => { if (focusKey === key) model.prefetch(vid[1]); }, 1000);
-            if (key && key.indexOf('ov:') === 0) { if (how !== 'pointer' && paneBody) paneReveal(key); wake(); return; }      // the controller in the player: its overlay (and the pane's place it is on, in view)
+            if (key && key.indexOf('ov:') === 0) {
+                if (paneMode === 'learn' && (key === 'ov:pclose' || key.startsWith('ov:word:'))) return;
+                if (how !== 'pointer' && paneBody) paneReveal(key);
+                wake();
+                return;
+            }      // the controller in the player: its overlay (and the pane's place it is on, in view)
             if (how === 'pointer') return;                                 // the pointer picks what shows: the page stays put
             const w = key && laid.mode === mode && laid.where[key];
             if (!w) return;
@@ -1233,10 +1371,22 @@ mgu.run({
         // scrolled up under the row's foot, and the controller (when in use) onto the first one
         function drawResults(cv) {
             if (!model.connected) return say(cv, OFF, OFF2);
+            if (cv.own) {
+                const links = SEARCH_LINKS.filter((link) => !link[3] || model.can(link[3]));
+                const pitch = Math.floor((W - X0 - 18) / links.length);
+                links.forEach(([id, label, icon], i) => {
+                    const x = X0 + pitch * i, w = pitch - 12, key = 'search:' + id;
+                    cv.roundRect(x, TOP, w, 62, 14, C.ph);
+                    if (key === focusKey) cv.strokeRoundRect(x, TOP, w, 62, 14, 3, '#ffffff');
+                    icon(cv, x + 33, TOP + 31, C.text, C.ph);
+                    cv.text(fit(cv, translate(label), 23, w - 75, LITB), x + 65, TOP + 39, 23, C.text, LITB);
+                    cv.target(x, TOP, w, 62, () => { show(id); backKey.results = key; }, key, 14);
+                });
+            }
             const jump = toResults && !model.searching && model.results.length > 0;
             if (!model.searching) toResults = false;
             if (jump) vs('results').sy = HEAD_H + TILE_H + SHELF_GAP + 2;    // (row 1's top: layout's y 10 + row 0 - 8)
-            drawPage(cv, page.sections(shown));
+            drawPage(cv, page.sections(shown), TOP + (cv.own ? 74 : 0));
             const first = jump && focusKey && Object.keys(laid.where).find((k) => /^r:1:/.test(k));
             if (first && ctx.focus) setImmediate(() => ctx.focus(first));
         }
@@ -1459,6 +1609,8 @@ mgu.run({
             cv.xf(1, 0, 0).fillRect(0, 0, pl.w, pl.h, '#000000');
             seekBar = null;                                // (set again where this frame draws the bar)
             const pane = paneShown();
+            const learning = pane && paneMode === 'learn';
+            const runLearn = (fn) => () => { fn(); if (paneMode === 'learn') dirty = true; else wake(); };
             if (pane) SW = FW - PANE_W;
             if (!pane) paneBody = null;                   // (shown: kept, pinned() reads it before drawPane places it again)
             picArea = { SW, s, ctls };
@@ -1466,6 +1618,11 @@ mgu.run({
             if (!overlay()) {
                 cv.xf(); ovKeys().forEach((k) => tg(0, 0, SW, SH, wake, k, 0, k === 'ov:bar' ? turnSeek : undefined));
                 picArea.ctls = [];                         // (hidden: those keys only wake it, no control under a tap)
+                if (learning) {
+                    cv.xf(s, 0, 0);
+                    drawPane(cv, SW, FW - SW, SH, tg, runLearn, s);
+                    cv.xf();
+                }
                 return;
             }
             cv.xf(s, 0, 0);
@@ -1635,7 +1792,7 @@ mgu.run({
                 cv.roundRect(hx, hy, tw, 64, 32, '#000000b0');
                 cv.text(t, hx + tw / 2, hy + 44, 34, '#ffffff', { literal: true, font: 'bold', align: 'center' });
             }
-            if (pane) drawPane(cv, SW, FW - SW, SH, tg, run, s);
+            if (pane) drawPane(cv, SW, FW - SW, SH, tg, learning ? runLearn : run, s);
             if (barT) barT();
             hmiIcons(cv);
         }
@@ -1666,7 +1823,7 @@ mgu.run({
             tg(kx - 32, 18, 64, 64, run(() => togglePane(paneMode)), 'ov:pclose', 32);
             if (paneMode === 'learn') {
                 paneBody = null;
-                const at = shownAt(), start = Math.floor(at / 30000) * 30000;
+                const at = phrase && Number.isFinite(phrase.start) ? phrase.start : shownAt(), start = Math.floor(at / 30000) * 30000;
                 if (model.can('learn') && (!lesson || lesson.id !== id || lesson.start !== start)) {
                     lesson = { id, start };
                     ctl.send({ cmd: 'learn', id, start });
@@ -1677,9 +1834,48 @@ mgu.run({
                 const drawText = (text, y, end, color) => paragraph(cv, text, 28, w - 56).slice(0, Math.max(1, Math.floor((end - y) / 36))).forEach((t, i) => cv.text(t, x0 + 28, y + i * 36, 28, color, LIT));
                 const mid = Math.floor(SH / 2);
                 cv.text('EN', x0 + 28, 120, 20, C.dim, LITB);
-                drawText(line(data.english), 164, mid, '#ffffff');
+                const english = (phrase && phrase.text) || line(data.english);
+                if (model.can('phrases')) {
+                    const chip = (key, label, x, width, fn) => {
+                        const cy = 86;
+                        cv.roundRect(x, cy, width, 44, 12, key === 'ov:phrases' && phrase ? '#493344' : C.ph);
+                        if (focusKey === key) cv.strokeRoundRect(x, cy, width, 44, 12, 2, '#ffffff');
+                        cv.text(label, x + width / 2, cy + 30, 21, C.text, { literal: true, align: 'center' });
+                        tg(x, cy, width, 44, run(fn), key, 12);
+                    };
+                    chip('ov:phrases', phrase ? 'По фразам ✓' : 'По фразам', x0 + 84, 163, () => phraseAction(phrase ? 'off' : 'on'));
+                    if (phrase && phrase.text) {
+                        chip('ov:prevphrase', '‹', x0 + 262, 68, () => phraseAction('prev'));
+                        if (phrase.index + 1 < phrase.count) chip('ov:nextphrase', '›', x0 + 342, 68, () => phraseAction('next'));
+                    }
+                }
+                if (model.can('dictionary')) {
+                    const x = x0 + 28, right = x0 + w - 28, size = 28;
+                    const gap = cv.textWidth(' ', size, LIT);
+                    let px = x, py = 164, index = 0;
+                    cv.clip(x0 + 20, 135, w - 40, Math.max(1, mid - 167));
+                    for (const token of english.split(/\s+/)) {
+                        if (!token) continue;
+                        const tw = cv.textWidth(token, size, LIT);
+                        if (px !== x && px + tw > right) { px = x; py += 36; }
+                        if (py > mid - 37) break;
+                        const match = /[A-Za-z]+(?:['’-][A-Za-z]+)*/.exec(token);
+                        const word = match && match[0], width = Math.min(tw, right - px);
+                        if (word && word.length <= 64) {
+                            const key = 'ov:word:' + wordKey(word) + ':' + index;
+                            if (focusKey === key) cv.roundRect(px - 2, py - 25, width + 4, 31, 5, '#4a3a10');
+                            tg(px, py - 29, width, 36, run(() => saveWord(word, english)), key, 0);
+                        }
+                        cv.text(token, px, py, size, '#ffffff', LIT);
+                        px += tw + gap;
+                        index++;
+                    }
+                    cv.noclip();
+                    const note = wordNotice || (phrase && phrase.held ? (phrase.index + 1 === phrase.count ? 'Последняя фраза · ← повторить' : 'Пауза · ← повторить   → дальше') : english ? 'Нажмите на слово, чтобы сохранить' : '');
+                    if (note) cv.text(fit(cv, note, 20, w - 56, LIT), x, mid - 6, 20, C.dim, LIT);
+                } else drawText(english, 164, mid, '#ffffff');
                 cv.text('RU', x0 + 28, mid + 28, 20, C.dim, LITB);
-                drawText(!model.can('learn') ? 'Обновите службу RideTube' : line(data.russian) || notices[data.error] || (data.translating ? 'Перевод Gemini…' : data.english ? '' : 'Загрузка субтитров…'), mid + 72, SH, '#dddddd');
+                drawText(!model.can('learn') ? 'Обновите службу RideTube' : (phrase && phrase.russian) || line(data.russian) || notices[data.error] || (data.translating ? 'Перевод Gemini…' : data.english ? '' : 'Загрузка субтитров…'), mid + 72, SH, '#dddddd');
                 return;
             }
             let y0 = 100;
@@ -1929,7 +2125,7 @@ mgu.run({
             if (!focusKey || !cv.own || !ctx.focus) return;
             const ks = cv.targets.map((x) => x.key), ask = fresh && /^(logs|clock)$/.test(mode) && ks.indexOf(SAFE[mode]) >= 0;
             if (!ks.length || (ks.indexOf(focusKey) >= 0 && !ask)) return;
-            const k = [/^ov:(chip|seek|vid|t|cm|rp|sort):|^ov:pkey$/.test(focusKey) && 'ov:pane', SAFE[mode], backKey[mode]].find((x) => x && ks.indexOf(x) >= 0)
+            const k = [paneMode === 'learn' && focusKey.startsWith('ov:word:') && 'ov:pclose', /^ov:(chip|seek|vid|t|cm|rp|sort):|^ov:pkey$/.test(focusKey) && 'ov:pane', SAFE[mode], backKey[mode]].find((x) => x && ks.indexOf(x) >= 0)
                 || ks.find((x) => !/^rail:|:[<>]$|^logs:send$/.test(x)) || (ks.indexOf('rail:' + railSel()) >= 0 ? 'rail:' + railSel() : ks[0]);
             focusKey = k;
             setImmediate(() => ctx.focus(k));

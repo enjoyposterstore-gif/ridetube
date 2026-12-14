@@ -2613,8 +2613,77 @@ async function main() {
         assert.deepStrictEqual(sent.filter((e) => told.indexOf('"ev":"' + e + '"') < 0), [], 'events sent but not in the README');
     });
 
+    await t('phrase playback crosses caption windows, holds, repeats and cancels stale loads', async () => {
+        const s = Object.create(ytdjs.Daemon.prototype), events = [], seeks = [];
+        s.cur = { id: 'TESTVIDEO01' }; s.state = 'playing'; s.elapsed = 29800;
+        s.emit = (e) => events.push(e); s.guard = (fn) => fn();
+        s.seek = async (ms) => { seeks.push(ms); s.elapsed = ms; };
+        s.resume = async () => { s.state = 'playing'; s.paused = false; };
+        s.pause = async () => { s.state = 'paused'; s.paused = true; };
+        s.captionTracks = async () => [[{ start: 29000, end: 30200, text: 'First' }, { start: 32200, end: 34000, text: 'Second' }],
+            [{ start: 28500, end: 31000, text: 'Первый' }]];
+        const cmd = (action) => s.phraseControl({ id: s.cur.id, session: 3, action });
+        await cmd('on'); assert.deepStrictEqual(seeks, [29000]);
+        s.phraseTick(29080); s.phraseTick(29999); s.phraseTick(30201);
+        assert.ok(s.phrases.held && events.pop().russian === 'Первый');
+        await cmd('prev'); assert.deepStrictEqual(seeks, [29000, 29000]);
+        s.phraseTick(30201); // a stale clock right after rewind must not end the new play
+        assert.strictEqual(s.phrases.held, false);
+        await cmd('next'); assert.strictEqual(seeks.pop(), 32200);
+        s.phraseTick(32300); s.phraseTick(34000); assert.ok(s.phrases.held);
+        await cmd('next'); assert.strictEqual(s.state, 'paused', 'last phrase holds');
+        await cmd('off'); assert.strictEqual(s.phrases, null);
+        let finish;
+        s.captionTracks = () => new Promise((resolve) => { finish = resolve; });
+        const pending = cmd('on'); await cmd('off'); finish([[], []]); await pending;
+        assert.strictEqual(s.phrases, null);
+    });
+
+    await t('practice: Gemini question, six-second capture hook, grading, feedback, retry and stale phone answers', async () => {
+        const { Practice, wav } = require('../practice');
+        const fixture = wav(Buffer.alloc(6400));
+        const stages = [], speech = [], files = [];
+        let verdict = 'unclear';
+        const trainer = new Practice({ shared: () => false, key: () => 'test-key', gradeUrl: 'grade', dir: () => tmp,
+            prepare: async () => {}, emit: (e) => stages.push(e),
+            capture: async () => ({ inlineData: { mimeType: 'audio/wav', data: fixture.toString('base64') } }),
+            audio: { play: async (file) => {
+                files.push(file); assert.deepStrictEqual(fs.readFileSync(file), fixture);
+                trainer.player('PLAYER_STATE_PLAY'); trainer.player('PLAYER_STATE_STOP');
+            }, release: async () => {} },
+            request: async (method, url, headers, body) => {
+                assert.strictEqual(headers['x-goog-api-key'], 'test-key');
+                if (url === 'grade') {
+                    const answer = body.contents[0].parts[1];
+                    assert.ok(answer.inlineData || answer.text);
+                    const g = { verdict, heard: verdict === 'unclear' ? '' : 'поезд' };
+                    return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(g) }] } }] }) };
+                }
+                speech.push(body.input[0].content[0].text);
+                return { status: 200, body: JSON.stringify({ steps: [{ type: 'model_output', content: [{ type: 'audio', data: fixture.toString('base64') }] }] }) };
+            } });
+        const round = 'abcdef1234567890', cmd = (action) => trainer.command({ action, round, word: 'train', text: 'поезд' });
+        await cmd('start'); assert.deepStrictEqual(trainer.status(), { round, word: 'train' });
+        assert.ok(!speech[0].includes('поезд') && speech[0].includes('train'));
+        await cmd('record'); assert.strictEqual(stages[stages.length - 1].note, 'unclear');
+        assert.ok(!stages.some((m) => typeof m.correct === 'boolean'));
+        assert.strictEqual(trainer.phone('0000000000000000', 'поезд'), false);
+        verdict = 'correct'; await cmd('record');
+        assert.ok(stages.some((m) => m.stage === 'result' && m.correct && m.heard === 'поезд'));
+        await cmd('repeat'); assert.strictEqual(speech.length, 2, 'replay uses the current card audio');
+        assert.ok(speech[1].includes('поезд') && files.every((file) => !fs.existsSync(file)));
+        assert.strictEqual(trainer.phone(round, 'поезд'), false);
+        await cmd('end'); assert.strictEqual(trainer.status(), null);
+        await cmd('start'); verdict = 'incorrect';
+        assert.ok(trainer.phone(round, 'ошибка'));
+        while (trainer.card.stage !== 'result') await sleep(5);
+        assert.strictEqual(trainer.card.correct, false);
+        await cmd('end');
+    });
+
     await t('learn: independent tracks, half-open windows, English-only and Gemini fallback', async () => {
         const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
         const tracks = [{ languageCode: 'en', baseUrl: 'https://www.youtube.com/api/timedtext?lang=en' },
             { languageCode: 'ru', baseUrl: 'https://www.youtube.com/api/timedtext?lang=ru' }];
         let translated = 0, key = null, result;
@@ -2647,9 +2716,41 @@ async function main() {
         assert.deepStrictEqual(result.russian, [{ start: 500, end: 2000, text: 'Привет' }]);
     });
 
+    await t('learn and voice: web captions with VTT fallback and Gemini audio input', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
+        service.geminiKey = () => 'fixture';
+        const clients = [];
+        service.account = { token: async () => 'fixture-account', json: async (method, url, body, headers) => {
+            clients.push([body.context.client.clientName, !!headers.Authorization]);
+            if (body.context.client.clientName !== 'WEB') return { status: 403 };
+            return { status: 200, j: { playabilityStatus: { status: 'OK' }, captions: {
+                playerCaptionsTracklistRenderer: { captionTracks: [
+                    { languageCode: 'en', baseUrl: 'https://www.youtube.com/api/timedtext?lang=en' },
+                    { languageCode: 'ru', baseUrl: 'https://www.youtube.com/api/timedtext?lang=ru' }
+                ] } } } };
+        } };
+        service.opts = { ytRequest: async (method, url, headers, body) => {
+            if (method === 'POST') {
+                assert.strictEqual(headers['x-goog-api-key'], 'fixture');
+                assert.deepStrictEqual(body.contents[0].parts[0].inlineData, { mimeType: 'audio/m4a', data: 'YQ==' });
+                assert.match(body.systemInstruction.parts[0].text, /speaking Russian/);
+                return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'уроки английского' }] } }] }) };
+            }
+            assert.ok(!headers.Authorization);
+            if (url.includes('lang=ru')) return { status: 403, body: '' };
+            return { status: 200, body: url.includes('fmt=vtt') ? 'WEBVTT\n\n00:01.500 --> 00:03.000\nHello &amp; welcome' : '' };
+        } };
+        const [en, ru] = await service.learnTracks('testvideo01');
+        assert.deepStrictEqual(en, [{ start: 1500, end: 3000, text: 'Hello & welcome' }]);
+        assert.deepStrictEqual(ru, []);
+        assert.deepStrictEqual(clients.map((x) => x[1]), [true, false, false]);
+        assert.deepStrictEqual(await service.voiceSearch('audio/m4a', 'YQ==', 'ru'), { text: 'уроки английского' });
+    });
+
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });
@@ -4859,14 +4960,23 @@ async function main() {
             const html = fs.readFileSync(path.join(__dirname, '..', 'remote.html'), 'utf8'), src = fs.readFileSync(path.join(__dirname, '..', 'remote.js'), 'utf8');
             const un = (x) => x.replace(/\\'/g, "'");
             const keys = {};
-            [[html, /data-t="([^"]+)"/g], [html, /T\('((?:[^'\\]|\\.)*)'\)/g], [src, /error: '((?:[^'\\]|\\.)*)'/g], [src, /new Error\('([A-Z](?:[^'\\]|\\.)*)'\)/g], [html, /new Error\('([A-Z](?:[^'\\]|\\.)*)'\)/g], [html, /\|\| '((?:[^'\\]|\\.)*)'\)/g]]
+            [[html, /data-t="([^"]+)"/g], [html, /(?:T|voiceMessage)\('((?:[^'\\]|\\.)*)'\)/g], [src, /error: '((?:[^'\\]|\\.)*)'/g], [src, /new Error\('([A-Z](?:[^'\\]|\\.)*)'\)/g], [html, /new Error\('([A-Z](?:[^'\\]|\\.)*)'\)/g], [html, /\|\| '((?:[^'\\]|\\.)*)'\)/g]]
                 .forEach(([text, re]) => { let m; while ((m = re.exec(text))) keys[un(m[1])] = true; });
+            ['Add a Gemini API key first', 'No search phrase recognised', 'Microphone unavailable', 'Search field changed. Try dictation again.', 'The car did not answer']
+                .forEach((k) => { keys[k] = true; });
             const want = Object.keys(keys).sort();
             assert.ok(want.length > 25 && want.indexOf('Too fast: wait a moment') >= 0 && want.indexOf('Send to the car') >= 0, want.join('|'));
             const strings = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'remote-strings.json'), 'utf8'));
             assert.deepStrictEqual(Object.keys(strings).sort(), LANGS.filter((l) => l !== 'en').sort(), 'every RideTube language but English (the keys)');
+            const voiceWords = new Set(['Question changed', 'Voice search', 'Dictation language', 'Detect English or Russian', 'Record voice',
+                'Stop recording', 'Choose a short audio recording', 'The recording is sent to Gemini. Review the text before sending it to the car.',
+                'Gemini is recognising your speech...', 'Review the text and send it to the car', 'Add a Gemini API key first',
+                'Microphone unavailable', 'Voice recognition failed', 'No search phrase recognised', 'Unsupported or oversized recording',
+                'Search field changed. Try dictation again.']);
             LANGS.filter((l) => l !== 'en').forEach((l) => {
-                assert.deepStrictEqual(Object.keys(strings[l]).sort(), want, l + ': every phone word, no stale one');
+                // Voice search is initially localised in English and Russian.
+                const expected = l === 'ru' ? want : want.filter((k) => !voiceWords.has(k));
+                assert.deepStrictEqual(Object.keys(strings[l]).sort(), expected, l + ': every translated phone word, no stale one');
                 Object.keys(strings[l]).forEach((k) => assert.ok(strings[l][k].trim() && strings[l][k] !== k, l + ': ' + k));
                 assert.ok(strings[l]['Type a search (at most 200 characters)'].indexOf('200') >= 0, l + ': the number kept');
             });

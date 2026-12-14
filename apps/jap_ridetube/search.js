@@ -43,7 +43,9 @@ module.exports = function searchPage(o) {
         const recents = list.map((q, i) => ({ id: '::recent' + i, title: q, glyph: LENS, act: () => o.run(q) }));
         const clr = list.length ? [{ id: '::clear', title: t('Clear recent searches'), glyph: g.X, act: () => { clear(); o.changed(); } }] : [];
         const menu = { id: '::menu', title: t('Menu'), sub: t('Account, settings, logs'), glyph: g.ALL, act: o.menu };
-        const out = [{ title: t('Search'), items: [type, menu].concat(recents, clr), chan: true }];
+        const voice = o.voice && model.can('voice') ? [{ id: '::voice', title: t('Voice search'),
+            sub: t('Use the microphone on your phone'), glyph: g.MIC, act: o.voice }] : [];
+        const out = [{ title: t('Search'), items: [type, menu].concat(voice, recents, clr), chan: true }];
         // the last search: its results, or a line saying what became of it (no row of tiles under it)
         const q = model.q;
         if (model.searching) out.push({ title: o.message('Searching "{query}"...', { query: q }), items: [] });

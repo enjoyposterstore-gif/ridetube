@@ -661,7 +661,7 @@ async function appFrames() {
         hu.handlers.BTN_RESULTS();           // (the search's results page)
         await hu.loopFn();
         const ks = keys();
-        assert.deepStrictEqual(ks.slice(0, 4), ['rail:search', 'rail:home', 'rail:subs', 'rail:wl'], 'the rail first: ' + ks);
+        assert.deepStrictEqual(ks.filter((k) => /^rail:/.test(k)), ['rail:search', 'rail:home'], 'the rail first: ' + ks);
         assert.ok(ks.indexOf('rail:library') < 0, 'no Library');
         assert.ok(ks.indexOf('rail:player') < 0, 'nothing playing: no Playing');
         assert.ok(ks.indexOf('r:1:lib1') > 3 && ks.indexOf('r:1:lib2') > 3, 'then the tiles: ' + ks);
@@ -828,7 +828,8 @@ async function appFrames() {
         assert.ok(disp.pageTargets.some((x) => /^h:\d+:w1$/.test(x.key)), 'Watch later is the last shelf');
         console.log('ok   Home shelves: arrows, the controller scrolls any tile into view, the picture pool (' + all.size + ' ids)');
         // the rail: Subscriptions
-        at(/^rail:subs$/).run();
+        at(/^rail:search$/).run(); await drawn();
+        at(/^search:subs$/).run();
         await until(() => d.cmds('feed').slice(-1)[0].which === 'subs', 2000, 'the rail opens Subscriptions');
         await until(() => d.cmds('channels').length, 2000, 'and asks for the channels');
         d.send({ ev: 'channels', items: [{ id: 'UCdemo000000000000000001', title: 'Demo Detailing', handle: '@demo' }, { id: 'UCdemo000000000000000002', title: 'Élise Atelier', handle: '@elise' }] });
@@ -1373,6 +1374,65 @@ async function appFrames() {
     if (own) await wp10Frames({ hu, d, disp, drawn, texts, wp5, speed: (v) => speedH({ speedVehicleCentreOfGravity: v }) });
     if (own) await wp12Frames({ hu, d, disp, car, speed: (v) => speedH({ speedVehicleCentreOfGravity: v }) });
     if (own) await offlineFrames({ hu, d, disp, drawn, texts });
+    if (own) {
+        d.send({ ev: 'hello', service: '0.5.16', caps: ['remote', 'voice', 'learn', 'dictionary', 'practice', 'phrases'] });
+        d.send({ ev: 'gemini', set: true });
+        d.send({ ev: 'state', state: 'playing', id: 'TESTVIDEO01', title: 'Dictionary test' });
+        d.send({ ev: 'time', elapsed: 1000, total: 100000 });
+        await sleep(100);
+        hu.handlers.BTN_NOW();
+        await drawn();
+        disp.pageTargets.find((t) => t.key === 'ov:learn').run();
+        await drawn();
+        await lastIs(d, { cmd: 'learn', id: 'TESTVIDEO01', start: 0 }, 'Learn English loads the current window');
+        d.send({ ev: 'learn', id: 'TESTVIDEO01', start: 0, english: [{ start: 0, end: 20000, text: 'Take the train.' }], russian: [] });
+        await sleep(100); await drawn();
+        await sleep(4200); await drawn();
+        assert.ok(disp.pageTargets.find((t) => t.key === 'ov:play').w > 800, 'Learn English hides the video controls after the overlay timeout');
+        assert.ok(disp.pageTargets.some((t) => t.key === 'ov:pclose'), 'the subtitle pane remains open when video controls hide');
+        disp.pageTargets.find((t) => /^ov:word:train:/.test(t.key)).run();
+        await lastIs(d, { cmd: 'dictionary', request: 1, word: 'train', context: 'Take the train.' }, 'word translation uses subtitle context');
+        d.send({ ev: 'dictionary', request: 1, word: 'train', text: 'поезд' });
+        await sleep(100); await drawn();
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(hu.ctx.dataDir, 'english-dictionary.json'), 'utf8')), [{ word: 'train', text: 'поезд' }]);
+        assert.ok(disp.pageTargets.find((t) => t.key === 'ov:play').w > 800, 'selecting a word keeps the video clear');
+        const tap = (k) => disp.pageTargets.find((t) => t.key === k).run();
+        const wheel = (dir) => { rockerH(dir); rockerH(0); };
+        tap('ov:phrases');
+        await until(() => d.cmds('phrases').length, 1500, 'phrase mode enabled');
+        const phrase = d.cmds('phrases').slice(-1)[0];
+        d.send(Object.assign({}, phrase, { ev: 'phrases', start: 200, end: 3900, text: 'Take the train.', russian: 'Сядьте на поезд.', index: 0, count: 2, held: true }));
+        d.send({ ev: 'state', state: 'paused', id: 'TESTVIDEO01' });
+        d.send({ ev: 'time', elapsed: 4000, total: 100000 });
+        await sleep(100); await drawn();
+        assert.ok(texts.includes('Сядьте на поезд.'), 'translation stays visible during the phrase pause');
+        const playCount = d.cmds('play').length;
+        wheel(1); await lastIs(d, Object.assign({}, phrase, { action: 'prev' }), 'left replays a phrase');
+        wheel(2); await lastIs(d, Object.assign({}, phrase, { action: 'next' }), 'right requests the next phrase');
+        assert.strictEqual(d.cmds('play').length, playCount, 'phrase buttons never skip videos');
+        tap('ov:phrases');
+        await lastIs(d, Object.assign({}, phrase, { action: 'off' }), 'toggle restores ordinary playback');
+        d.send({ ev: 'state', state: 'playing', id: 'TESTVIDEO01' }); await sleep(100); await drawn();
+        disp.pageTargets.find((t) => t.key === 'ov:play').run();
+        await drawn();
+        assert.ok(disp.pageTargets.find((t) => t.key === 'ov:play').w < 300, 'tapping the video restores the overlay');
+        disp.pageTargets.find((t) => t.key === 'ov:back').run();
+        await drawn();
+        disp.pageTargets.find((t) => t.key === 'rail:english').run();
+        await drawn();
+        assert.ok(texts.includes('train') && texts.includes('поезд'), 'English shows the saved pair');
+        tap('english:practice'); await drawn(); tap('practice:start');
+        await until(() => d.cmds('practice').length, 2000, 'start quiz');
+        const round = d.cmds('practice').slice(-1)[0].round;
+        d.send({ ev: 'practice', round, stage: 'ready' }); await sleep(100); await drawn();
+        wheel(2); await lastIs(d, { cmd: 'practice', action: 'record', round }, 'right requests a spoken answer');
+        d.send({ ev: 'practice', round, stage: 'result', correct: true, heard: 'поезд' }); await sleep(100); await drawn();
+        wheel(1); await lastIs(d, { cmd: 'practice', action: 'repeat', round }, 'left repeats feedback');
+        wheel(2); await drawn();
+        assert.ok(texts.includes('Верно 1 из 1'), 'quiz score');
+        assert.strictEqual(JSON.parse(fs.readFileSync(path.join(hu.ctx.dataDir, 'english-dictionary.json')))[0].known, true);
+        console.log('ok   dictionary: select a subtitle word, save translation and open English');
+    }
     Recorder.prototype.text = ot; Recorder.prototype.fillRect = of;
     d.server.close();
 }
@@ -1595,7 +1655,7 @@ async function wp5Frames(x) {
     d.send({ ev: 'hello', service: '0.4.0', caps: ['health', 'related', 'hist'] });
     await sleep(100); await drawn();
     assert.deepStrictEqual(wp5.visible.slice(-2), [['BTN_HIST', true], ['BTN_HEALTH', true]], 'the menu entries shown');
-    assert.deepStrictEqual(railOk(), ['rail:search', 'rail:home', 'rail:subs', 'rail:wl', 'rail:pl', 'rail:hist'], 'History on the rail');
+    assert.deepStrictEqual(railOk(), ['rail:search', 'rail:home', 'rail:hist'], 'History on the rail');
     // History: a feed page; a Short hidden unless the setting shows them
     tgt('rail:hist').run();
     await until(() => d.cmds('feed').slice(-1)[0].which === 'hist', 2000, 'History asked');
@@ -1883,7 +1943,7 @@ async function wp7Frames(x) {
     assert.deepStrictEqual([hmi.BTN_S1, hmi.BTN_S3, hmi.BTN_PLAY, hmi.BTN_ACCOUNT, hmi.MAIN_INFO], ['News', 'Музыка', 'Смотреть', 'Выйти', 'Найдите видео или выберите недавний запрос ниже'],
         'the HMI menu\'s own texts again in Russian (the recent searches as typed, then the suggestions): ' + JSON.stringify(hmi));
     await page('home', async () => hu.handlers.BTN_HOME());
-    assert.ok(texts.indexOf('Главная') >= 0 && texts.indexOf('Позже') >= 0 && texts.indexOf('Подписки') >= 0, 'the rail in Russian, the short Позже: ' + texts.join('|'));
+    assert.ok(texts.includes('Главная') && texts.includes('Поиск') && !tgt('rail:wl') && !tgt('rail:subs'), 'the compact Russian rail: ' + texts.join('|'));
     await page('subs', async () => hu.handlers.BTN_SUBS());
     await page('wl', async () => hu.handlers.BTN_WL());
     await page('pl', async () => { hu.handlers.BTN_PL(); d.send({ ev: 'playlists', items: [{ id: 'PLru', title: 'Мой плейлист', count: 5 }] }); });
@@ -1914,7 +1974,7 @@ async function wp7Frames(x) {
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'en', 2000, 'hello en');
     assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'en', region: 'GB' }, 'hello: en, the car\'s GB');
     hu.handlers.BTN_HOME(); await sleep(300); await drawn();
-    assert.ok(texts.indexOf('Home') >= 0 && texts.indexOf('Watch later') >= 0 && texts.indexOf('Subs') >= 0 && !texts.some((t) => /[\u0400-\u04ff]/.test(t) && !/Новости|Первый|просмотров/.test(t)), 'English again: ' + texts.join('|'));
+    assert.ok(texts.includes('Home') && texts.includes('Search') && texts.includes('History') && !texts.some((t) => /[\u0400-\u04ff]/.test(t) && !/Новости|Первый|просмотров/.test(t)), 'English again: ' + texts.join('|'));
     // Auto: follows the car's language, at the switch and when the car changes it (one listener, from the start)
     assert.strictEqual(hmiLang.fns.length, 1, 'one languageChanged listener');
     hmiLang.now = 'ru_RU'; set.set('language', 'auto');
@@ -2139,9 +2199,11 @@ async function offlineFrames(x) {
     await sleep(100); await drawn();
     assert.ok(texts.indexOf('On this car') >= 0 && tgt(/^h:\d+:DLREADY0001$/), 'Home: the On this car shelf: ' + texts.join('|'));
     ['Downloading 42 %', 'Downloading...', 'Download failed', 'Not enough space'].forEach((t) => assert.ok(texts.indexOf(t) >= 0, t + ': ' + texts.join('|')));
-    tgt('rail:library').run();
+    tgt('rail:search').run(); await drawn();
+    assert.ok(['subs', 'wl', 'pl', 'library'].every((id) => tgt('search:' + id) && !tgt('rail:' + id)));
+    tgt('search:library').run();
     await sleep(50); await drawn();
-    assert.ok(texts.indexOf('Library') >= 0 && texts.indexOf('1 video') >= 0 && tgt(/^l:\d+:DLGOING0001$/), 'the Library page, one ready: ' + texts.join('|'));
+    assert.ok(texts.includes('On this car') && texts.includes('1 video') && tgt(/^l:\d+:DLGOING0001$/), 'the Library page, one ready: ' + texts.join('|'));
     // a download played (from its tile), then removed from the player
     tgt(/^l:\d+:DLREADY0001$/).run();
     await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'DLREADY0001', 2000, 'the download plays');
@@ -2359,9 +2421,12 @@ async function wp12Frames(x) {
     speed(0); await sleep(300); await settle();
     await tilt('W');
     assert.ok(here().endsWith(':' + vid('HOMEB', 2)), 'pushed left: back on the tile: ' + here());
-    // the rail pushed: each page, the controller kept (on the rail), every target reached
-    const railTo = async (m) => { disp.focusPage('rail:' + m); await settle(); await push(); await sleep(50); await settle(); kept('rail to ' + m); };
-    await railTo('subs');
+    const openTarget = async (key) => {
+        assert.ok(keys().includes(key), 'navigation target ' + key);
+        disp.focusPage(key); await settle(); await push(); await sleep(50); await settle(); kept('opened ' + key);
+    };
+    const searchSection = async (id) => { await openTarget('rail:search'); await openTarget('search:' + id); };
+    await searchSection('subs');
     d.send({ ev: 'feed', which: 'subs', items: vids('SUBSA', 7) });
     d.send({ ev: 'channels', items: Array.from({ length: 6 }, (_, i) => ({ id: ('UCchan' + i + 'x'.repeat(24)).slice(0, 24), title: 'Chan ' + i })) });
     await sleep(80); await settle();
@@ -2373,9 +2438,9 @@ async function wp12Frames(x) {
     d.send({ ev: 'channel', id: ('UCchan2' + 'x'.repeat(24)).slice(0, 24), items: vids('CHANV', 6) });
     await sleep(80); await settle();
     await sweep('a channel', ['::hide', vid('CHANV', 5)]);
-    await railTo('wl');
+    await searchSection('wl');
     await sweep('Watch later', [vid('LATER', 0), vid('LATER', 5)]);
-    await railTo('pl');
+    await searchSection('pl');
     d.send({ ev: 'playlists', items: Array.from({ length: 5 }, (_, i) => ({ id: 'PLtest' + i + 'aaaaaaaaaa', title: 'List ' + i, count: 3 })) });
     await sleep(80); await settle();
     await sweep('Playlists', ['PLtest0aaaaaaaaaa', 'PLtest4aaaaaaaaaa']);
@@ -2384,12 +2449,12 @@ async function wp12Frames(x) {
     d.send({ ev: 'playlist', id: 'PLtest4aaaaaaaaaa', items: vids('PLV', 6) });
     await sleep(80); await settle();
     await sweep('a playlist', [vid('PLV', 0), vid('PLV', 5)]);
-    await railTo('hist');
+    await openTarget('rail:hist');
     d.send({ ev: 'feed', which: 'hist', items: vids('HISTV', 5) });
     await sleep(80); await settle();
     await sweep('History', [vid('HISTV', 4)]);
-    await railTo('search');
-    await sweep('Search', ['::type', '::menu', '::clear']);
+    await openTarget('rail:search');
+    await sweep('Search', ['search:subs', 'search:wl', 'search:pl', '::type', '::menu', '::clear']);
     // the health check (from the HMI menu): the controller onto the page
     hu.handlers.BTN_HEALTH(); d.send({ ev: 'health', key: 'dns', ok: true, text: 'ok' }); d.send({ ev: 'health', done: true });
     await sleep(80); await settle(); await sleep(10); await settle();

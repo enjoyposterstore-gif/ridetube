@@ -41,6 +41,26 @@ button:disabled{opacity:.5}
     <button id="send" type="submit" data-t="Send to the car">Send to the car</button>
     <p id="msg" role="status"></p>
   </form>
+  <form id="practice-form" class="card" hidden>
+    <label id="practice-word" for="practice-answer"></label>
+    <input id="practice-answer" lang="ru" maxlength="200" autocomplete="off" placeholder="Продиктуйте перевод микрофоном клавиатуры">
+    <button type="submit">Проверить перевод</button>
+    <p id="practice-note" role="status"></p>
+  </form>
+  <section class="card" aria-label="Voice search">
+    <p class="lbl" data-t="Voice search">Voice search</p>
+    <label for="voice-lang" data-t="Dictation language">Dictation language</label>
+    <select id="voice-lang">
+      <option value="auto" data-t="Detect English or Russian">Detect English or Russian</option>
+      <option value="en">English</option>
+      <option value="ru">Русский</option>
+    </select>
+    <button id="record" type="button" hidden data-t="Record voice">Record voice</button>
+    <label for="voice-file" data-t="Choose a short audio recording">Choose a short audio recording</label>
+    <input id="voice-file" type="file" accept="audio/*,.m4a,.wav,.mp3,.webm,.ogg">
+    <p class="hint" data-t="The recording is sent to Gemini. Review the text before sending it to the car.">The recording is sent to Gemini. Review the text before sending it to the car.</p>
+    <p id="voice-msg" role="status"></p>
+  </section>
   <p class="hint" data-t="A link plays on the car. Words search on the car. The car decides what it can show while driving.">A link plays on the car. Words search on the car. The car decides what it can show while driving.</p>
   <p class="hint" data-t="Video summaries come with the YouTube account. Without one, a Gemini API key pasted here turns them on (free at aistudio.google.com/apikey).">Video summaries come with the YouTube account. Without one, a Gemini API key pasted here turns them on (free at aistudio.google.com/apikey).</p>
 </div>
@@ -64,6 +84,16 @@ if (m) { history.replaceState(null, '', location.pathname); }
 window.addEventListener('hashchange', function () { if (/^#[0-9a-f]{32}$/.test(location.hash)) { location.reload(); } });
 var STATES = { idle: T('Nothing playing'), preparing: T('Getting it ready'), playing: T('Playing'), paused: T('Paused'), ended: T('Finished'), error: T('Could not play') };
 var timer = null;
+var practiceRound = null;
+$('practice-form').onsubmit = function (ev) {
+  ev.preventDefault();
+  var round = practiceRound, answer = $('practice-answer').value.trim();
+  if (!round || !answer) return;
+  api('POST', '/api/practice', { round: round, answer: answer }).then(function () {
+    if (practiceRound === round) $('practice-answer').value = '';
+    status();
+  }, function () { $('practice-note').textContent = 'Обновите вопрос и повторите ответ'; });
+};
 function locked() {
   try { sessionStorage.removeItem(KEY); } catch (e) { /* none */ }
   token = null;
@@ -91,6 +121,14 @@ function clock(ms) {
 function status() {
   if (!token || document.hidden) { return; }
   api('GET', '/api/status').then(function (s) {
+    var card = s.practice;
+    if (practiceRound !== (card && card.round)) {
+      $('practice-answer').value = '';
+      $('practice-note').textContent = '';
+    }
+    practiceRound = card && card.round;
+    $('practice-form').hidden = !card;
+    if (card) $('practice-word').textContent = card.word + ' — как это по-русски?';
     $('state').textContent = STATES[s.state] || STATES.idle;
     $('title').textContent = s.title && s.state !== 'idle' ? String(s.title) : '';
     $('time').textContent = s.total && (s.state === 'playing' || s.state === 'paused') ? clock(s.elapsed) + ' / ' + clock(s.total) : '';
@@ -111,6 +149,78 @@ $('form').onsubmit = function (ev) {
     setTimeout(status, 1500);
   }, function (e) { if (e.message) { say(T(e.message), true); } }).then(function () { $('send').disabled = false; });
 };
+var voiceBusy = false, recorder = null, openingMic = false;
+function voiceMessage(text) { $('voice-msg').textContent = T(text); }
+function transcribe(blob, mime) {
+  if (!token || voiceBusy) { return; }
+  if (!blob.size || blob.size > 1024 * 1024 || !mime) {
+    voiceMessage('Unsupported or oversized recording'); return;
+  }
+  var field = $('text'), prior = field.value;
+  voiceBusy = true;
+  $('record').disabled = $('voice-file').disabled = true;
+  voiceMessage('Gemini is recognising your speech...');
+  fetch('/api/voice', {
+    method: 'POST', cache: 'no-store', body: blob,
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': mime,
+      'X-Dictation-Language': $('voice-lang').value }
+  }).then(function (r) {
+    if (r.status === 401) { locked(); throw new Error(''); }
+    return r.json().then(function (j) {
+      if (!r.ok || !j.text) { throw new Error(j.error || 'Voice recognition failed'); }
+      if (field.value !== prior) { voiceMessage('Search field changed. Try dictation again.'); return; }
+      field.value = j.text;
+      voiceMessage('Review the text and send it to the car');
+    });
+  }).catch(function (e) {
+    if (e.message) { voiceMessage(e instanceof TypeError ? 'The car did not answer' : e.message); }
+  }).then(function () {
+    voiceBusy = false;
+    $('record').disabled = $('voice-file').disabled = false;
+  });
+}
+$('voice-file').onchange = function () {
+  var file = this.files[0];
+  this.value = '';
+  if (!file || recorder || openingMic) { return; }
+  var types = { m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', webm: 'audio/webm', ogg: 'audio/ogg', aac: 'audio/aac' };
+  var ext = file.name.split('.').pop().toLowerCase();
+  transcribe(file, types[ext] || file.type);
+};
+if (window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder) {
+  $('record').hidden = false;
+  $('record').onclick = function () {
+    if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+    if (voiceBusy || recorder || openingMic) { return; }
+    openingMic = true;
+    $('record').disabled = $('voice-file').disabled = true;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      var chunks = [], stopTimer, failed = false;
+      var releaseMic = function () { stream.getTracks().forEach(function (track) { track.stop(); }); };
+      try {
+        recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = function (ev) { if (ev.data.size) { chunks.push(ev.data); } };
+        recorder.onerror = function () { failed = true; };
+        recorder.onstop = function () {
+          clearTimeout(stopTimer);
+          var mime = recorder.mimeType || (chunks[0] && chunks[0].type);
+          releaseMic();
+          recorder = null;
+          $('record').textContent = T('Record voice');
+          $('voice-file').disabled = false;
+          if (failed) { voiceMessage('Microphone unavailable'); return; }
+          transcribe(new Blob(chunks, { type: mime }), mime);
+        };
+        recorder.start();
+        $('record').textContent = T('Stop recording');
+        stopTimer = setTimeout(function () { if (recorder && recorder.state === 'recording') { recorder.stop(); } }, 12000);
+      } catch (err) { releaseMic(); recorder = null; throw err; }
+    }).catch(function () { $('voice-file').disabled = false; voiceMessage('Microphone unavailable'); }).then(function () {
+      openingMic = false;
+      $('record').disabled = false;
+    });
+  };
+}
 if (!token) { locked(); return; }
 status();
 timer = setInterval(status, 3000);

@@ -1,8 +1,8 @@
 {
   "id": "jap_ridetube",
-  "title": "YouTube MGU",
+  "title": "YouTube",
   "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, video on the player screen. Needs the jap-ridetube-d tool.",
-  "version": "0.7.4",
+  "version": "0.7.6",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
   "loggingId": "OAA6",
@@ -35,7 +35,7 @@
     {
       "name": "VIEW",
       "kind": "canvas",
-      "title": "YouTube MGU",
+      "title": "YouTube",
       "hmi": false,
       "fill": true,
       "bg": "#0f0f0f",
@@ -65,7 +65,7 @@
     {
       "name": "MAIN",
       "kind": "menu",
-      "title": "YouTube MGU Search",
+      "title": "YouTube Search",
       "settings": true,
       "items": [
         [

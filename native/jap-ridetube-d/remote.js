@@ -56,7 +56,15 @@ const TOKEN_RE = /^Bearer ([0-9a-f]{32})$/;
 const IFACE_RE = /^[A-Za-z0-9_.-]{1,15}$/;
 const GEMINI_KEY_RE = /^AIza[0-9A-Za-z_-]{35}$/;   // a Gemini API key pasted on the phone: saved for the video summary, never searched
 const Q_MAX = 200, TEXT_MAX = 2048, BODY_MAX = 16 * 1024, LINE_MAX = 4096, FAIL_MAX = 10;
-const ASK_MS = 5000;
+const ASK_MS = 5000, VOICE_MS = 25000, AUDIO_MAX = 1024 * 1024;
+const AUDIO_MIME = new Map([
+    ['audio/mp4', 'audio/m4a'], ['audio/x-m4a', 'audio/m4a'], ['audio/m4a', 'audio/m4a'],
+    ['audio/mpeg', 'audio/mp3'], ['audio/mp3', 'audio/mp3'], ['audio/wav', 'audio/wav'],
+    ['audio/x-wav', 'audio/wav'], ['audio/webm', 'audio/webm'], ['audio/ogg', 'audio/ogg'],
+    ['audio/aac', 'audio/aac'], ['audio/flac', 'audio/flac']
+]);
+const VOICE_LINE_MAX = Math.ceil(AUDIO_MAX / 3) * 4 + LINE_MAX;
+const lineLimit = (line) => line.startsWith('{"cmd":"voice",') ? VOICE_LINE_MAX : LINE_MAX;
 const LANGS = ['en', 'fr', 'nl', 'de', 'es', 'it', 'pt', 'ru', 'zh-CN', 'ko'];   // RideTube's languages (the app's catalogs)
 // the hosts a pasted link may name, and the paths that carry a video id
 const HOSTS = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtube-nocookie.com', 'youtube-nocookie.com'];
@@ -281,23 +289,44 @@ Remote.prototype.onPhone = function (r, c) {
             const line = buf.slice(0, i);
             buf = buf.slice(i + 1);
             if (this.run !== r) return;
-            if (line.length > LINE_MAX) { this.h.log('remote: remote.sock line too long'); c.destroy(); return; }
+            if (line.length > lineLimit(line)) { this.h.log('remote: remote.sock line too long'); c.destroy(); return; }
             try { this.onLine(r, c, line); } catch (e) { this.h.log('remote: ' + e.message); }
         }
-        if (buf.length > LINE_MAX) { this.h.log('remote: remote.sock line too long'); c.destroy(); }
+        if (buf.length > lineLimit(buf)) { this.h.log('remote: remote.sock line too long'); c.destroy(); }
     });
     c.on('error', () => { /* close follows */ });
     c.on('close', () => { if (r.client === c) r.client = null; });
 };
-// the allowlist: search, play, status, gemini_key (saved by the daemon, hooks.geminiKey), nothing else
+// The phone can request search, playback, status, key storage and voice transcription.
 Remote.prototype.onLine = function (r, c, line) {
     let m = null;
     try { m = JSON.parse(line); } catch (e) { /* bad: answered below */ }
     const rid = m && typeof m.rid === 'number' && m.rid >= 0 && m.rid === Math.floor(m.rid) ? m.rid : null;
     const reply = (x) => c.write(JSON.stringify(Object.assign({ rid }, x)) + '\n');
     if (!m || typeof m !== 'object') return reply({ error: 'Not allowed' });
+    if (line.length > LINE_MAX && m.cmd !== 'voice') return reply({ error: 'Not allowed' });
     const idRe = this.h.idRe || ID_RE;
     switch (m.cmd) {
+    case 'voice': {
+        const mime = AUDIO_MIME.get(m.mime), bytes = typeof m.audio === 'string' ? m.audio : '';
+        if (!this.h.voice || !mime || !['auto', 'en', 'ru'].includes(m.lang) ||
+            !bytes || bytes.length > VOICE_LINE_MAX - LINE_MAX || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytes) ||
+            bytes.length % 4 !== 0 || Buffer.byteLength(bytes, 'base64') > AUDIO_MAX) {
+            return reply({ error: 'Unsupported or oversized recording' });
+        }
+        const now = Date.now();
+        if (r.voiceBusy || now - r.acted < this.o.remoteActMs) return reply({ error: 'Too fast: wait a moment' });
+        r.acted = now;
+        r.voiceBusy = true;
+        this.touch(r);
+        return this.h.voice(mime, bytes, m.lang).then((out) => {
+            if (this.run !== r || c.destroyed) return;
+            const q = cleanQuery(out.text);
+            reply(q && !/AIza[0-9A-Za-z_-]{30,}/.test(q) ? { text: q } : { error: out.error || 'No search phrase recognised' });
+        }).catch(() => {
+            if (this.run === r && !c.destroyed) reply({ error: 'Voice recognition failed' });
+        }).then(() => { r.voiceBusy = false; });
+    }
     case 'search': {
         const q = cleanQuery(m.q);
         return q ? this.act(r, reply, { ev: 'remote_do', do: 'search', q }) : reply({ error: 'Type a search (at most 200 characters)' });
@@ -315,7 +344,16 @@ Remote.prototype.onLine = function (r, c, line) {
     }
     case 'status': {
         const s = this.h.status();
-        return reply({ status: { state: s.state, id: s.id || null, title: s.title || null, elapsed: s.elapsed || 0, total: s.total || 0 } });
+        const status = { state: s.state, id: s.id || null, title: s.title || null, elapsed: s.elapsed || 0, total: s.total || 0 };
+        if (s.practice) status.practice = s.practice;
+        return reply({ status });
+    }
+    case 'practice_answer': {
+        const answer = cleanQuery(m.answer);
+        if (!answer || /AIza[0-9A-Za-z_-]{30,}/.test(answer) || !this.h.practiceAnswer ||
+            !this.h.practiceAnswer(m.round, answer)) return reply({ error: 'Question changed' });
+        this.touch(r);
+        return reply({ ok: true });
     }
     default:
         this.h.log('remote: refused ' + (/^\w{1,20}$/.test(String(m.cmd)) ? m.cmd : '?'));
@@ -434,7 +472,7 @@ function serve() {
     const ask = (req) => new Promise((resolve, reject) => {
         if (!sock) { reject(new Error('The car did not answer')); return; }
         const id = ++rid;
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error('The car did not answer')); }, ASK_MS);
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error('The car did not answer')); }, req.cmd === 'voice' ? VOICE_MS : ASK_MS);
         pending.set(id, { resolve, reject, timer });
         sock.write(JSON.stringify(Object.assign({}, req, { rid: id })) + '\n');
     });
@@ -455,16 +493,16 @@ function serve() {
         res.end(body);
     };
     const json = (res, code, obj) => reply(res, code, 'application/json; charset=utf-8', JSON.stringify(obj));
-    const readBody = (req, cb) => {
+    const readBody = (req, cb, limit = BODY_MAX, binary = false) => {
         let size = 0, done = false;
         const parts = [];
         req.on('data', (c) => {
             if (done) return;
             size += c.length;
-            if (size > BODY_MAX) { done = true; cb(new Error('too large')); req.pause(); return; }
+            if (size > limit) { done = true; cb(new Error('too large')); req.pause(); return; }
             parts.push(c);
         });
-        req.on('end', () => { if (!done) { done = true; cb(null, Buffer.concat(parts).toString('utf8')); } });
+        req.on('end', () => { if (!done) { done = true; cb(null, binary ? Buffer.concat(parts) : Buffer.concat(parts).toString('utf8')); } });
         req.on('error', () => { if (!done) { done = true; cb(new Error('aborted')); } });
     };
     const handle = (req, res) => {
@@ -473,7 +511,7 @@ function serve() {
             reply(res, 200, 'text/html; charset=utf-8', page, { 'Content-Security-Policy': csp });
             return;
         }
-        if (p !== '/api/status' && p !== '/api/send') { json(res, 404, { error: 'Not found' }); return; }
+        if (!['/api/status', '/api/send', '/api/voice', '/api/practice'].includes(p)) { json(res, 404, { error: 'Not found' }); return; }
         // the token first: the right one always passes (a flood of wrong ones never locks the passenger out)
         if (!authorised(req)) {
             const ip = String(req.socket.remoteAddress);
@@ -485,12 +523,30 @@ function serve() {
         const fail = (e) => json(res, 503, { error: e.message });
         if (p === '/api/status' && req.method === 'GET') {
             ask({ cmd: 'status' }).then((m) => (m.status ? json(res, 200, m.status) : json(res, 502, { error: 'The car did not answer' })), fail);
-        } else if (p === '/api/send' && req.method === 'POST') {
+        } else if (p === '/api/voice' && req.method === 'POST') {
+            const mime = String(req.headers['content-type'] || '').split(';')[0].toLowerCase();
+            const lang = req.headers['x-dictation-language'] || 'auto';
+            if (!AUDIO_MIME.has(mime) || !['auto', 'en', 'ru'].includes(lang)) {
+                json(res, 415, { error: 'Unsupported or oversized recording' });
+                return;
+            }
+            readBody(req, (err, audio) => {
+                if (err || !audio.length) { json(res, 413, { error: 'Unsupported or oversized recording' }); return; }
+                ask({ cmd: 'voice', mime, lang, audio: audio.toString('base64') }).then((m) =>
+                    m.text ? json(res, 200, { text: m.text }) : json(res, 422, { error: m.error }), fail);
+            }, AUDIO_MAX, true);
+        } else if ((p === '/api/send' || p === '/api/practice') && req.method === 'POST') {
             if (!/^application\/json\b/.test(req.headers['content-type'] || '')) { json(res, 415, { error: 'Only JSON is accepted' }); return; }
             readBody(req, (err, text) => {
                 if (err) { json(res, 413, { error: 'Too long' }); return; }
                 let b = null;
                 try { b = JSON.parse(text); } catch (e) { /* below */ }
+                if (p === '/api/practice') {
+                    const answer = b && cleanQuery(b.answer);
+                    if (!answer || typeof b.round !== 'string' || !/^[a-f0-9]{16}$/.test(b.round)) { json(res, 400, { error: 'Question changed' }); return; }
+                    ask({ cmd: 'practice_answer', round: b.round, answer }).then((m) => json(res, m.ok ? 200 : 409, m.ok ? { ok: true } : { error: 'Question changed' }), fail);
+                    return;
+                }
                 const t = b && typeof b === 'object' && typeof b.text === 'string' && b.text.length <= TEXT_MAX ? b.text : null;
                 if (t === null) { json(res, 400, { error: 'Paste a YouTube link or type a search' }); return; }
                 if (GEMINI_KEY_RE.test(t.trim())) {
