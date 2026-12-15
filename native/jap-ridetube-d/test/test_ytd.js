@@ -2646,6 +2646,18 @@ async function main() {
         s.captionTracks = () => new Promise((resolve) => { finish = resolve; });
         const pending = cmd('on'); await cmd('off'); finish([[], []]); await pending;
         assert.strictEqual(s.phrases, null);
+        // 0.5.20, a Russian video (no English track): its own lines, the Russian at once, the English when Gemini gives it
+        const own = [{ start: 29000, end: 30200, text: 'Первая' }, { start: 32200, end: 34000, text: 'Вторая' }];
+        let give;
+        s.captionTracks = async () => [[], own, { lang: 'ru', cues: own }];
+        s.gemini = () => ({ id: 'server' });
+        s.learnTranslate = (id, start, cues, to) => { assert.deepStrictEqual([start, cues, to], [0, [own[0]], 'en']); return new Promise((r) => { give = r; }); };
+        s.elapsed = 29100; events.length = 0;
+        await cmd('on');
+        assert.deepStrictEqual([events[0].text, events[0].russian], ['', 'Первая']);
+        give([{ start: 29000, end: 30200, text: 'The first' }]); await sleep(1);
+        assert.deepStrictEqual([events[1].text, events[1].russian, events[1].index], ['The first', 'Первая', 0]);
+        await cmd('off');
     });
 
     await t('practice: Gemini question, six-second capture hook, grading, feedback, retry and stale phone answers', async () => {
@@ -2906,14 +2918,81 @@ async function main() {
         // a player lists English, but its URL answers nothing (the PO token): the panel's English is used
         listed = true; panel = null;
         assert.strictEqual((await service.learnTracks('DqJv5m-Tr6s'))[0].length, 3);
-        // a Russian video's panel is not English captions: an error, not Russian text as English
+        // a Russian video's panel is not English captions: never Russian text as English, but the video's own words
+        // (0.5.20: Gemini puts them into English, per window)
         service.account.json = async (method, url, body) => (/get_panel/.test(url) ? { status: 200, j: { items: [seg('0:01', 'Привет всем, это видео на русском')] } } : { status: 403, j: null });
+        assert.deepStrictEqual(await service.learnTracks('DqJv5m-Tr6s'), [[], [], { lang: '', cues: [{ start: 1000, end: 6000, text: 'Привет всем, это видео на русском' }] }]);
+        // no player and no panel: an error
+        service.account.json = async () => ({ status: 403, j: null });
         await assert.rejects(service.learnTracks('DqJv5m-Tr6s'), /captions unavailable/);
         // a player that answered with no English: "no English", the panel not asked
         panel = null;
         service.account.json = async (method, url, body) => { if (/get_panel/.test(url)) panel = body; return { status: 200, j: { playabilityStatus: { status: 'OK' } } }; };
-        assert.deepStrictEqual(await service.learnTracks('DqJv5m-Tr6s'), [[], []]);
+        assert.deepStrictEqual(await service.learnTracks('DqJv5m-Tr6s'), [[], [], null]);
         assert.strictEqual(panel, null);
+    });
+
+    await t('learn: a Russian video (only YouTube\'s automatic Russian): its words as phrases, English by YouTube, else by Gemini per window', async () => {
+        const service = Object.create(ytdjs.Daemon.prototype);
+        service.log = () => {};
+        const TT = 'https://www.youtube.com/api/timedtext?v=testvideo01&kind=asr&fmt=srv3&lang=ru';
+        let ytTranslates = false, gemini = 0, key = 'fixture', clients = [];
+        const said = [];
+        service.emit = (e) => said.push(e);
+        service.geminiKey = () => key;
+        service.account = { token: async () => { throw Error('no other client needed'); }, json: async (method, url, body) => {
+            if (/\/next/.test(url)) return { status: 200, j: { responseContext: { visitorData: 'CgtWaXNpdG9yMDE%3D' } } };
+            clients.push(body.context.client.clientName);
+            return { status: 200, j: { playabilityStatus: { status: 'OK' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: 'ru', kind: 'asr', baseUrl: TT }] } } } };
+        } };
+        // YouTube's rolling automatic lines: each up until the one after next ends; an empty "append" line between
+        const rolling = (w) => '<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body>'
+            + '<p t="320" d="5040" w="1"><s>' + w[0] + '</s></p><p t="5360" d="10" w="1" a="1">\n</p>'
+            + '<p t="2640" d="5280" w="1"><s>' + w[1] + '</s></p><p t="5640" d="5000" w="1"><s>' + w[2] + '</s></p>'
+            + '<p t="31000" d="2000" w="1"><s>' + w[3] + '</s></p></body></timedtext>';
+        service.opts = { ytRequest: async (method, url, headers, body) => {
+            if (method === 'POST') {
+                gemini++;
+                assert.match(body.systemInstruction.parts[0].text, /into English/);
+                assert.deepStrictEqual(body.generationConfig.responseSchema, { type: 'ARRAY', items: { type: 'STRING' } });
+                const texts = JSON.parse(body.contents[0].parts[0].text);
+                return { status: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(texts.map((x) => 'EN ' + x)) }] } }] }) };
+            }
+            if (url.includes('tlang=en')) return ytTranslates ? { status: 200, body: rolling(['hello', 'good', 'people', 'later']) } : { status: 429, body: '' };
+            return { status: 200, body: rolling(['здравствуйте', 'добрые', 'люди', 'потом']) };
+        } };
+        // the lines made into phrases (cut where the next starts, joined up to 5.5 s); the window, then the next
+        const [en, ru, src] = await service.learnTracks('testvideo01');
+        assert.deepStrictEqual(clients, ['ANDROID'], 'the Russian track is enough: no other client asked');
+        assert.deepStrictEqual(en, []);
+        assert.deepStrictEqual(src, { lang: 'ru', cues: [{ start: 320, end: 5640, text: 'здравствуйте добрые' }, { start: 5640, end: 10640, text: 'люди' }, { start: 31000, end: 33000, text: 'потом' }] });
+        assert.deepStrictEqual(ru, src.cues);
+        await service.learn('testvideo01', 0);
+        assert.deepStrictEqual(said.shift(), { ev: 'learn', id: 'testvideo01', start: 0, english: [], russian: src.cues.slice(0, 2), translating: true }, 'the Russian at once');
+        assert.deepStrictEqual(said.shift(), { ev: 'learn', id: 'testvideo01', start: 0, russian: src.cues.slice(0, 2),
+            english: [{ start: 320, end: 5640, text: 'EN здравствуйте добрые' }, { start: 5640, end: 10640, text: 'EN люди' }] });
+        await service.learn('testvideo01', 0);   // the phone asks the same window: Gemini not asked again
+        assert.strictEqual(gemini, 1);
+        assert.strictEqual(said.pop().english[1].text, 'EN люди');
+        said.length = 0;
+        // no key anywhere: the Russian alone, "key"
+        key = null;
+        await service.learn('testvideo01', 30000);
+        assert.deepStrictEqual(said.pop(), { ev: 'learn', id: 'testvideo01', start: 30000, english: [], russian: [src.cues[2]], error: 'key' });
+        // YouTube translates (as from the car, mostly): English from it, no Gemini
+        ytTranslates = true; service.learnCache = null; key = 'fixture';
+        const [en2, ru2] = await service.learnTracks('testvideo02');
+        assert.deepStrictEqual(en2, [{ start: 320, end: 5640, text: 'hello good' }, { start: 5640, end: 10640, text: 'people' }, { start: 31000, end: 33000, text: 'later' }]);
+        assert.deepStrictEqual(ru2.map((c) => c.text), ['здравствуйте добрые', 'люди', 'потом']);
+        said.length = 0;
+        await service.learn('testvideo02', 0);
+        assert.deepStrictEqual(said.map((e) => [e.english.length, e.russian.length, !!e.translating]), [[2, 2, false]]);
+        assert.strictEqual(gemini, 1);
+        // a video with no captions at all: "no English"
+        service.account.json = async (method, url) => (/\/next/.test(url) ? { status: 200, j: { responseContext: {} } } : { status: 200, j: { playabilityStatus: { status: 'OK' } } });
+        said.length = 0;
+        await service.learn('testvideo03', 0);
+        assert.deepStrictEqual(said, [{ ev: 'learn', id: 'testvideo03', start: 0, error: 'no_en' }]);
     });
 
     await t('learn: the watch page\'s player response read whole, the script after it left out', async () => {
