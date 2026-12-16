@@ -56,7 +56,9 @@ RideTube itself is GPL-3.0-or-later (LICENSE). The parts below come from others.
     SOFTWARE.
 
 4. native/jap-ridetube-d/vendor/jpeg-js - jpeg-js 0.4.4 decoder (github.com/jpeg-js/jpeg-js), BSD-3-Clause
-   (also in that folder; shipped in the jap-ridetube-d tool kit):
+   (also in that folder; shipped in the jap-ridetube-d tool kit). A copy is apps/jap_ridetube/jpeg.js (the licence
+   in its header; shipped in the jap_ridetube app since 0.7.10, the options merged with Object.assign in place
+   of object spread):
 
     Copyright (c) 2014, Eugene Ware
     All rights reserved.

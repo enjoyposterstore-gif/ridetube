@@ -1393,6 +1393,7 @@ async function appFrames() {
     if (own) await wp10Frames({ hu, d, disp, drawn, texts, wp5, speed: (v) => speedH({ speedVehicleCentreOfGravity: v }) });
     if (own) await wp12Frames({ hu, d, disp, car, speed: (v) => speedH({ speedVehicleCentreOfGravity: v }) });
     if (own) await offlineFrames({ hu, d, disp, drawn, texts });
+    if (own) await browserFrames({ hu, d, disp, drawn, texts, file, speed: (v) => speedH({ speedVehicleCentreOfGravity: v }) });
     if (own) {
         d.send({ ev: 'hello', service: '0.5.16', caps: ['remote', 'voice', 'learn', 'dictionary', 'practice', 'phrases'] });
         d.send({ ev: 'gemini', set: true });
@@ -2372,6 +2373,165 @@ async function offlineFrames(x) {
     d.send({ ev: 'state', state: 'idle' });
     hu.ui.visible = v;
     console.log('ok   downloads: Library and On this car, Download / Downloaded in the player, the tiles\' states, signed out, the offline hint, auto-download; uploads: the tabs, the free space');
+}
+
+// ======== 0.7.10 the Browser (cap browser): the rail's last entry; the start page (the field, the voice, the ready sites,
+// the favourites); a site opened, its picture decoded and drawn (picture id 2..), the long-poll; a tap is a click, a
+// drag a scroll, the knob stops at the page's top; Watch: a web video plays, a YouTube page's at once, DRM and no
+// video say why; typing parked only; the controller pushed left: the page's back
+const TINY_JPEG = '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgQEBMQExYWFhYWFhoYGhsbGxoaGhobGxsdHR0iIiIdHR0bGx0dICAiIiUmJSMjIiMmJigoKDAwLi44ODpFRVP/xAC3AAACAwEBAQAAAAAAAAAAAAAHBgUACAQDAgEAAgMBAQEAAAAAAAAAAAAABwYFAAgEAwIQAAEDAgIDCA4LAQAAAAAAAAEAAhEEAxIFISITQ1FhQTKCFTGh0rPCoqODstFE4wYjNeEzNHKx4nRCcVJicxEAAAUBAgcHEwEJAQAAAAAAAAMCAREEBSGDMkMxghMSwdKjolEGYZHTseKzw8LRRDQjQTUiJOMWFRRScjOy8HRxgaFiQv/AABEIACgAQAMBEgACEgADEgD/2gAMAwEAAhEDEQA/AM/rsp7Dqm9astIDrtxltpdMAvcGiYBMSdOgqiiig1ZfRi78W5paDqt/sRxnfA7J608MYLbGtHU0ACeAQueipWM9IvFZ7k8r8r9HZcN6EshKUtmSzN1BL86LfXRfB0z7Jq0s5hrO0lJVmSmHlJjtfLw6UuzpveWzpUHqqTjTlMzKNMWYpkzDOtTqeJd3iXuvcDpVNoo2+KBmqmsUZ/FGxVVgAUNQoGaqbBRn8UQuXVhltl+kHQxx4v8AJ4N7j4knoo0NU8sUu9syX5P+f7cnUCuDlzpsBDoMtCnbZUn3jy2Z3ZbTealma5TZzPU7Sp4dnk8DWaX8qrekaGxUxhNxusIgY2ktfAl2riBwyZiJTWKAAKMgZT8xov1VjurV30FFWWqmxfZY2myu27mHaW24sDg6JJ0THXBVEaqrIRnXGirxCiXXQVJeMXGkjcUNCL32b4mNH8hPoV/vNBm13Bm7wZoDEuya0vGKjTL3FAXLvNLeb1t7LfSiiFRrcs5WY/gzd4NkhQXb1ml41RGDN3EASJiGU1p3Lw7fbIrBdRa1EZimzoGbqQLhD/cKZspxV70ajUPcr6a1y7kc15/BqxEHJPN+015qecIT1wEIQaLSpDMU2dFe6kJahukKWY2mn7r+1XiHL6ftPP8Aj8KT1wBsTCKCpMxS50kbqgnL7DS7qXMGF7KrU5yuOXvhtIciDyzMVU/4fdYHD3W+TUvlu73FHZNXUWX5dT09y/rsaS74dzVc9xeW6GuBwl2GQYMSuofa2cvGu/noALE99sq3yXHRvgEKfPNhuGLykd4UgJZMs/WZSNHtgxiQOtXW5KNOfBCiNPU2cMvkWnW9mf2nFIJ3uSIO9vodU319r/ozzgh6RZSTjIUfsO+b0cs78mO1/IGIj98X+2nssJy3KM+kp3PKR+QlMuaze6pCf1xCtpLf+szpz5pdiHa3s6t/pT+5KDc+uxnkRzvoUCp1HNjY8qnA/MBXAtO5qa1/O4wM99BeHgM/j1fxns0OlDEWBqfKJwcd8cEQZOeyZy3E7YOI0rUZTt91w8ye+CcFmQvnbq/JJw3ygGxwE2LqstODjww8gAdEa2LbeB+dOa0h9W3R+Jw3ygGwMCbW1ORnTjwXCcFmipH3mlx1W8RiZPANGjhTTl/2W3zvPK0GVaSqpnfU7CfU+3Mv0NsNd0iGofN0aX8TjRlqW0RYakkp+JOzrQz7DFpdrtpUL957oTExe8XSHudPtmqwPcCxJn3Zn1rxXtEU1HHq13R/vxDyB8a24yHCdoEMf//Z';   // 64x40 (ffmpeg testsrc)
+async function browserFrames(x) {
+    const { hu, d, disp, drawn, texts, file, speed } = x;
+    const tgt = (k) => disp.pageTargets.find((t) => (k instanceof RegExp ? k.test(t.key) : t.key === k));
+    const keys = () => disp.pageTargets.map((t) => t.key);
+    const last = (op) => d.cmds('browse').filter((c) => c.op === op).slice(-1)[0];
+    const count = (op) => d.cmds('browse').filter((c) => c.op === op).length;
+    const answer = (c, o) => d.send(Object.assign({ ev: 'browser', seq: c.seq, op: c.op }, o));
+    const page = (o) => Object.assign({ v: 5, boot: 'b1', url: 'https://vkvideo.ru/video-1_2', title: 'A film', loading: false, back: true, fwd: false, zoom: 1.25,
+        sy: 0, sh: 3000, sv: 3, up: true, watch: { dur_s: 5400 }, drm: false, err: null }, o);
+    let typed = null;
+    const fakeApp = { getUseCaseFactory: () => ({ create: () => {
+        let cb = null;
+        return Promise.resolve({ token: 1, proxy: {
+            init: async () => {}, waitUntilAvailable: async () => {}, interactionState: { getValue: async () => 'READY' },
+            notify: { subscribe: async (fn) => { cb = fn; return 1; }, unsubscribe: async () => {} },
+            start: async () => { setTimeout(() => cb(typed === null ? { interactionState: 'ABORTED' } : { interactionParameters: new Map([[102, typed], [105, true]]) }), 10); },
+        } });
+    } }) };
+    const appWas = Object.getOwnPropertyDescriptor(hu.ctx, 'app');
+    Object.defineProperty(hu.ctx, 'app', { configurable: true, get() { return fakeApp; } });
+    const frame = () => scan(fs.readFileSync(file));
+    speed(0);
+    d.send({ ev: 'state', state: 'idle' });
+    d.send({ ev: 'hello', service: '0.5.21', caps: ['health', 'related', 'hist', 'remote'] });
+    hu.handlers.BTN_HOME(); await sleep(50); await drawn();
+    assert.ok(!tgt('rail:browser'), 'no cap: no Browser: ' + keys());
+    d.send({ ev: 'hello', service: '0.6.0', caps: ['health', 'related', 'hist', 'remote', 'voice_car', 'browser'] });
+    await sleep(50); await drawn();
+    const rail = keys().filter((k) => /^rail:/.test(k));
+    assert.strictEqual(rail[rail.length - 1], 'rail:browser', 'the Browser: the rail\'s last entry: ' + rail);
+    assert.ok(texts.indexOf('Браузер') >= 0, 'its label: ' + texts.join('|'));
+    tgt('rail:browser').run(); await sleep(50); await drawn();
+    // the start page: the field, the microphone, the ready sites; the server asked what it has open
+    assert.ok(texts.indexOf('Поиск Google или адрес сайта') >= 0 && tgt('br:field') && tgt('br:mic'), 'the field: ' + texts.join('|'));
+    ['VK Видео', 'Rutube', 'OK Видео', 'Дзен', 'Смотрим'].forEach((s) => assert.ok(texts.indexOf(s) >= 0, s + ': ' + texts.join('|')));
+    await until(() => last('state'), 2000, 'the state asked');
+    const s0 = last('state');
+    assert.ok(!s0.wait && s0.img === true && s0.w >= 320 && s0.h >= 160, 'a quick state, with the picture\'s size: ' + JSON.stringify(s0));
+    answer(s0, { v: 1, boot: 'b1', url: '', title: '', up: false, sv: 0 });
+    await sleep(50); await drawn();
+    assert.ok(!tgt(/^br:open:/), 'nothing open: no Back tile: ' + keys());
+    snap(hu, 'browser-start');
+    // a ready site: open, "Opening..." until the answer; then its title, address, Watch and picture
+    tgt('br:site:0').run();
+    await until(() => last('open'), 2000, 'open sent');
+    const op = last('open');
+    assert.strictEqual(op.url, 'https://vkvideo.ru/', 'the first ready site: ' + JSON.stringify(op));
+    await drawn();
+    assert.ok(texts.indexOf('Открываю…') >= 0, 'opening: ' + texts.join('|'));
+    answer(op, page({ jpeg: TINY_JPEG }));
+    await sleep(50); await drawn();
+    assert.ok(texts.indexOf('A film') >= 0 && texts.indexOf('vkvideo.ru/video-1_2') >= 0, 'the title and the address: ' + texts.join('|'));
+    assert.ok(texts.indexOf('Смотреть 1:30:00') >= 0 && tgt('br:watch'), 'Watch, with the length: ' + texts.join('|'));
+    assert.ok(frame().pics.indexOf(2) >= 0, 'the page\'s picture drawn (id 2): ' + JSON.stringify(frame().pics));
+    snap(hu, 'browser-page');
+    await until(() => (last('state') || {}).wait, 2000, 'the long-poll');
+    const lp = last('state');
+    assert.deepStrictEqual([lp.since, lp.sv, lp.wait], [5, 3, 20000], 'the long-poll: since the view, the picture\'s version: ' + JSON.stringify(lp));
+    // a tap on the picture: a click there (the picture's px); a drag: a scroll; neither the kit's
+    disp._touch(1, 800, 300); disp._touch(3, 800, 300);
+    await until(() => last('click'), 2000, 'a tap: click');
+    const ck = last('click');
+    assert.ok(ck.x >= 0 && ck.x < 64 && ck.y >= 0 && ck.y < 40, 'in the picture\'s px: ' + JSON.stringify(ck));
+    answer(ck, page({ v: 6 }));
+    disp._touch(1, 800, 330); disp._touch(2, 800, 280); disp._touch(2, 800, 230); await drawn(); disp._touch(3, 800, 230);
+    await until(() => last('scroll'), 2000, 'a drag: scroll');
+    const sc = last('scroll');
+    assert.ok(sc.dy > 0 && sc.dx === 0 && count('click') === 1, 'dragged up: down the page, no click: ' + JSON.stringify(sc));
+    answer(sc, page({ v: 7, sy: 0 }));
+    await sleep(30);
+    // the knob (ctx.scroll): at the top, up is not taken (the knob goes on); down is, one scroll a moment later
+    assert.strictEqual(disp.scrollPage(-70), false, 'at the top: up not taken');
+    const nSc = count('scroll');
+    assert.strictEqual(disp.scrollPage(70), true, 'down: taken');
+    await until(() => count('scroll') === nSc + 1, 2000, 'the knob: one scroll');
+    assert.ok(last('scroll').dy > 0, 'down: ' + JSON.stringify(last('scroll')));
+    answer(last('scroll'), page({ v: 8, sy: 400 }));
+    // Watch: the server's web video plays (as a play of its id); the player's back: the Browser again
+    tgt('br:watch').run();
+    await until(() => last('watch'), 2000, 'watch sent');
+    await drawn();
+    assert.ok(texts.indexOf('Готовлю видео…') >= 0 && !tgt('br:watch'), 'preparing: ' + texts.join('|'));
+    answer(last('watch'), { id: 'AbCdEfGhI__', title: 'A film', dur_s: 5400 });
+    await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'AbCdEfGhI__', 2000, 'the web video plays');
+    d.send({ ev: 'state', state: 'playing', id: 'AbCdEfGhI__', title: 'A film' });
+    await sleep(50); await hu.loopFn();
+    assert.ok(disp.onBack(false) === true, 'the player\'s back');
+    await sleep(50); await drawn();
+    assert.ok(tgt('br:watch') && tgt('br:addr'), 'back on the Browser: ' + keys());
+    d.send({ ev: 'state', state: 'idle' });
+    // no video found: why; DRM: a grey pill, no Watch
+    tgt('br:watch').run();
+    await until(() => count('watch') === 2, 2000, 'watch again');
+    answer(last('watch'), { error: 'no video', code: 'no_video' });
+    await sleep(50); await drawn();
+    assert.ok(texts.indexOf('Видео не найдено: включите его на странице и нажмите ещё раз') >= 0, 'no video: why: ' + texts.join('|'));
+    answer(last('state'), page({ v: 8, sy: 400 }));   // the long-poll (since 5) answered: the next one since 8
+    await until(() => (last('state') || {}).wait && last('state').since === 8, 2000, 'polling on');
+    answer(last('state'), page({ v: 9, drm: true }));
+    await sleep(50); await drawn();
+    assert.ok(texts.indexOf('Защищено DRM') >= 0 && !tgt('br:watch'), 'DRM: no Watch: ' + texts.join('|'));
+    // a YouTube page: plays at once, nothing asked of the server
+    await until(() => (last('state') || {}).since === 9, 2000, 'polling on');
+    answer(last('state'), page({ v: 10, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Song - YouTube', watch: { yt: 'dQw4w9WgXcQ', dur_s: null } }));
+    await sleep(50); await drawn();
+    const nW = count('watch');
+    tgt('br:watch').run();
+    await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'dQw4w9WgXcQ', 2000, 'the YouTube video plays');
+    assert.strictEqual(count('watch'), nW, 'no watch asked');
+    assert.strictEqual(d.cmds('play').slice(-1)[0].id, 'dQw4w9WgXcQ');
+    d.send({ ev: 'state', state: 'idle' });
+    hu.handlers.BTN_HOME(); await sleep(30);
+    tgt('rail:browser').run(); await sleep(50); await drawn();
+    // the star: a favourite (dataDir/browser.json); Home: the start page with Back to the page and the favourite
+    tgt('br:fav').run(); await drawn();
+    assert.ok(texts.indexOf('Добавлено в избранное') >= 0, 'starred: ' + texts.join('|'));
+    const favFile = path.join(hu.ctx.dataDir, 'browser.json');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(favFile, 'utf8')).fav.map((f) => f.url), ['https://www.youtube.com/watch?v=dQw4w9WgXcQ'], 'saved');
+    tgt('br:home').run(); await sleep(50); await drawn();
+    assert.ok(tgt('br:open:0') && tgt(/^br:fav:\d+$/) && tgt(/^br:del:\d+$/), 'Back and the favourite: ' + keys());
+    snap(hu, 'browser-start-fav');
+    tgt(/^br:del:\d+$/).run(); await drawn();
+    assert.ok(tgt(/^br:fav:\d+$/), 'X pressed once: kept');
+    tgt(/^br:del:\d+$/).run(); await drawn();
+    assert.ok(!tgt(/^br:fav:\d+$/) && JSON.parse(fs.readFileSync(favFile, 'utf8')).fav.length === 0, 'X pressed twice: removed');
+    // typing: parked, the field opens what was typed; driving, no keyboard
+    typed = 'котики';
+    tgt('br:field').run();
+    await until(() => (last('open') || {}).url === 'котики', 2000, 'typed: opened (searched)');
+    answer(last('open'), page({ v: 11, url: 'https://www.startpage.com/do/search?query=x', title: 'котики', watch: null }));
+    await sleep(50);
+    speed(50 * 64);
+    await drawn();
+    const nOpen = count('open');
+    tgt('br:addr').run(); await sleep(100); await drawn();
+    assert.ok(count('open') === nOpen && texts.indexOf('Набор текста — только на стоянке') >= 0, 'driving: no keyboard: ' + texts.join('|'));
+    speed(0);
+    // the voice: the car's microphone, its words opened here
+    tgt('br:home').run(); await drawn();
+    tgt('br:mic').run();
+    await until(() => d.cmds('voice_listen').length, 2000, 'voice asked');
+    d.send({ ev: 'voice', stage: 'done', text: 'рутуб' });
+    await until(() => (last('open') || {}).url === 'рутуб', 2000, 'the words opened in the Browser');
+    answer(last('open'), page({ v: 12, back: true }));
+    await sleep(50); await drawn();
+    // the controller pushed left at the edge: the page's back
+    const nBack = count('back');
+    assert.ok(disp.onBack(true) === true, 'pushed left: taken');
+    await until(() => count('back') === nBack + 1, 2000, 'the page\'s back');
+    if (appWas) Object.defineProperty(hu.ctx, 'app', appWas);
+    hu.handlers.BTN_HOME(); await sleep(50);
+    console.log('ok   browser: the rail\'s last entry, start page, a site opened and drawn, the long-poll, tap / drag / knob, Watch (web, YouTube, no video, DRM), favourites, typing parked, voice, back');
 }
 
 async function wp12Frames(x) {

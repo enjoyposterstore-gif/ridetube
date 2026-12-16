@@ -3112,8 +3112,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload', 'browser'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload', 'browser'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });
@@ -6036,6 +6036,111 @@ async function main() {
                 assert.ok(same(UP1), 'still there after its play');
                 dd.opts.ytRequest = yt;
             });
+            dd.opts.bridgeRequest = null;
+            srv.close();
+        }
+
+        // ======== 0.6.0 the browser: car_browse relayed (ev browser), and a web video pulled while the server makes it
+        // (`ytd.js --pull-stream`: car_stream's progress, car_file's pieces), played as it comes, the server told done
+        {
+            const http = require('http'), crypto = require('crypto');
+            const WV = 'WebVidTst__', N = 900;   // 900 frames at 40 ms: 36 s
+            const idx = Buffer.alloc(32 + N * 17), vid = crypto.randomBytes(N * 700), head = crypto.randomBytes(50000), aud = crypto.randomBytes(240000);
+            idx.write('MGYI', 0); idx.writeUInt16LE(1, 4); idx.writeUInt16LE(1280, 6); idx.writeUInt16LE(720, 8); idx.writeUInt16LE(25, 10); idx.writeUInt16LE(1, 12);
+            idx.writeUInt32LE(N, 16);
+            for (let i = 0; i < N; i++) { const o = 32 + i * 17; idx.writeUInt32LE(i * 40, o); idx.writeUInt32LE(i * 700, o + 4); idx.writeUInt32LE(0, o + 8); idx.writeUInt32LE(700, o + 12); idx.writeUInt8(i % 25 === 0 ? 1 : 0, o + 16); }
+            const key = dd.bridge.load().key, hits = [], acks = [], browses = [];
+            // the server's job: running with the head and 40 % of the video, then all of it with the sound, then done
+            const stages = [{ state: 'running', head: { ms: 600000, size: head.length }, audio: null, n: 360 },
+                { state: 'running', head: { ms: 600000, size: head.length }, audio: aud.length, n: N }, { state: 'done', head: { ms: 600000, size: head.length }, audio: aud.length, n: N }];
+            let stage = 0, v = 1, gone = false;
+            const conv = () => { const g = stages[stage]; return { v: v, state: g.state, title: 'A web film', dur_s: 36, head: g.head, audio: g.audio, video: { bytes: g.n * 700, count: g.n, ms: (g.n - 1) * 40 } }; };
+            const timer = setInterval(() => { if (stage < stages.length - 1) { stage++; v++; } }, 400);
+            const files = () => ({ 'index.bin': idx.slice(0, 32 + stages[stage].n * 17), 'video.h264': vid.slice(0, stages[stage].n * 700), 'audio.head.m4a': head, 'audio.m4a': stages[stage].audio ? aud : null });
+            const srv = http.createServer((req, res) => {
+                const u = require('url').parse(req.url, true);
+                if (req.headers['x-car-key'] !== key) { res.writeHead(403); return res.end(); }
+                if (u.query.a === 'car_up') { let b = ''; req.on('data', (d) => { b += d; }); return req.on('end', () => { acks.push(JSON.parse(b)); res.end('{"ok":true}'); }); }
+                if (gone) { res.writeHead(404); return res.end('{"error":"gone"}'); }
+                if (u.query.a === 'car_stream') {
+                    hits.push('stream ' + u.query.since);
+                    const go = () => res.end(JSON.stringify(conv()));
+                    if (Number(u.query.since) !== v) return go();
+                    const was = v, end = Date.now() + 1500, poll = setInterval(() => { if (v !== was || Date.now() > end) { clearInterval(poll); go(); } }, 20);
+                    return undefined;
+                }
+                if (u.query.a !== 'car_file') { res.writeHead(400); return res.end(); }
+                const b = files()[u.query.f];
+                hits.push(u.query.f + ' ' + req.headers.range);
+                if (!b) { res.writeHead(404); return res.end(); }
+                const m = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range)), a = Number(m[1]), e = Math.min(Number(m[2]), b.length - 1);
+                if (a >= b.length) { res.writeHead(416); return res.end(); }
+                res.writeHead(206, { 'Content-Range': 'bytes ' + a + '-' + e + '/' + b.length, 'Content-Length': e - a + 1 });
+                return res.end(b.slice(a, e + 1));
+            });
+            await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+            const base = 'http://127.0.0.1:' + srv.address().port + '/api.php';
+            dd.bridge.url = base;
+            dd.opts.bridgeRequest = (m, u, h, body) => {
+                browses.push({ url: u.replace(base, ''), key: h['X-Car-Key'], body: body });
+                if (body.op === 'watch') return Promise.resolve({ status: 200, body: JSON.stringify({ id: WV, title: 'A web film', dur_s: 36 }) });
+                if (body.op === 'open' && body.url === 'down') return Promise.resolve({ status: 503, body: '{"error":"browser"}' });
+                return Promise.resolve({ status: 200, body: JSON.stringify({ v: 7, url: 'https://example.org/', title: 'Example', loading: false, back: true, fwd: false, sv: 3, jpeg: 'AAAA', ev: 'x' }) });
+            };
+
+            await t('browser: an op goes to car_browse with the car\'s key, only its fields; the answer comes back as ev browser (seq, op); a refused op and a server error said', async () => {
+                send({ cmd: 'browse', seq: 5, op: 'click', x: 100, y: 50, w: 1376, h: 440, img: true, sv: 2, cmd2: 'nope' });
+                const e = await dc.waitFor((x) => x.ev === 'browser');
+                assert.deepStrictEqual(e, { v: 7, url: 'https://example.org/', title: 'Example', loading: false, back: true, fwd: false, sv: 3, jpeg: 'AAAA', ev: 'browser', seq: 5, op: 'click' });
+                assert.deepStrictEqual(browses[0], { url: '?a=car_browse', key: key, body: { op: 'click', x: 100, y: 50, w: 1376, h: 440, img: true, sv: 2 } });
+                send({ cmd: 'browse', seq: 6, op: 'eval' });
+                assert.strictEqual((await dc.waitFor((x) => x.ev === 'browser')).error, 'bad op');
+                send({ cmd: 'browse', seq: 7, op: 'open', url: 'down' });
+                const d = await dc.waitFor((x) => x.ev === 'browser');
+                assert.ok(d.seq === 7 && d.error === 'browser' && d.status === 503);
+            });
+
+            await t('web video: watch -> its id; play pulls it as the server makes it (the head first, a record only after its bytes), plays from the head, all of it here, the server told done', async () => {
+                if (dd.state !== 'idle') { send({ cmd: 'stop' }); await waitUntil(() => dd.state === 'idle' || dd.state === 'error'); }
+                send({ cmd: 'browse', seq: 8, op: 'watch' });
+                assert.strictEqual((await dc.waitFor((x) => x.ev === 'browser')).id, WV);
+                send({ cmd: 'play', id: WV, rect: '1280x720' });
+                await dc.waitFor((x) => x.ev === 'state' && x.state === 'playing', 15000);
+                await waitUntil(() => fs.existsSync(path.join(vdir(WV), 'video.h264')) && acks.length > 0, 15000);
+                assert.ok(fs.readFileSync(path.join(vdir(WV), 'video.h264')).equals(vid), 'the video whole');
+                assert.ok(fs.readFileSync(path.join(vdir(WV), 'index.bin')).equals(idx), 'the index whole, its count');
+                assert.ok(fs.readFileSync(path.join(vdir(WV), 'audio.m4a')).equals(aud), 'the sound whole');
+                assert.deepStrictEqual(acks, [{ id: WV, done: true }]);
+                assert.ok(hits.indexOf('audio.head.m4a bytes=0-49999') >= 0 && hits.indexOf('audio.head.m4a bytes=0-49999') < hits.findIndex((h) => /^video\.h264/.test(h)), 'the head before the video');
+                send({ cmd: 'related', id: WV });
+                assert.deepStrictEqual((await dc.waitFor((x) => x.ev === 'related')).items, [], 'nothing asked of YouTube');
+                send({ cmd: 'stop' });
+                await waitUntil(() => dd.state === 'idle');
+            });
+
+            await t('web video: gone from the server: its play fails at once (no retry), said as unavailable', async () => {
+                gone = true;
+                const W2 = 'WebVidTs2__';
+                send({ cmd: 'play', id: W2, rect: '1280x720' });
+                const e = await dc.waitFor((x) => x.ev === 'error', 10000);
+                assert.ok(/unavailable/.test(e.msg), e.msg);
+                assert.ok(!dlogs.some((l) => /fetch WebVidTs2__: .* again in/.test(l)), 'no retry');
+            });
+
+            await t('web video: pullStream writes a record only once its bytes are here (a cut pull goes on from its files)', async () => {
+                gone = false; stage = 0; v += 10;
+                const dir = path.join(droot, 'ps'), evs = [];
+                mkdirp(dir);
+                fs.writeFileSync(path.join(dir, 'video.h264.part'), vid.slice(0, 1000));             // a cut pull: 1000 bytes,
+                fs.writeFileSync(path.join(dir, 'index.bin'), Buffer.concat([idx.slice(0, 32 + 17), Buffer.alloc(5)]));   // 1 record and a half
+                await ytdjs.pullStream({ url: base, key: key, id: WV, dir: dir, piece: 65536 }, undefined, null, (o) => evs.push(o));
+                assert.ok(fs.readFileSync(path.join(dir, 'video.h264')).equals(vid) && fs.readFileSync(path.join(dir, 'index.bin')).equals(idx));
+                const vs = evs.filter((o) => o.ev === 'video');
+                assert.ok(vs.length >= 2 && vs.every((o) => o.bytes >= o.frames * 700), 'never a record before its bytes: ' + JSON.stringify(vs.slice(0, 3)));
+                assert.ok(hits.indexOf('video.h264 bytes=1000-66535') >= 0, 'on from the 1000 bytes it had');
+                assert.deepStrictEqual(evs.filter((o) => o.ev !== 'video').map((o) => o.ev), ['meta', 'audio_head', 'audio_ready', 'done']);
+            });
+            clearInterval(timer);
             dd.opts.bridgeRequest = null;
             srv.close();
         }

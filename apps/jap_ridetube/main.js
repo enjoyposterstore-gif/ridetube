@@ -168,6 +168,7 @@ mgu.run({
             mode = m;
             if (m !== 'player' && m !== 'logs' && m !== 'clock' && m !== 'news' && m !== 'signin') browse = m; else if (m === 'player') wake();
             openFeed(); sync(); labels();
+            if (m === 'browser' && browserP) browserP.shown();
         }
         function goBack(m) {
             show(m);
@@ -229,6 +230,7 @@ mgu.run({
         }
         let remote = null;   // the phone remote page (cap remote; below, with the other pages)
         let bridgeP = null;  // the phone bridge over the owner's server (cap bridge, service 0.5.18; bridge.js, below)
+        let browserP = null; // (0.7.10) the Browser page: web pages from a Chrome on the owner's server (cap browser; browser.js, below)
         let audioOnly = false;   // Audio only (the player's control, the phone): no picture asked, the sound plays on
         ctl.on('up', () => { model.setConnected(true); changed(); });
         ctl.on('down', () => { lesson = null; phrase = null; practice.end(); model.setConnected(false); if (remote) remote.down(); changed(); });
@@ -245,6 +247,7 @@ mgu.run({
             if (m.ev === 'hello' && model.can('bridge')) ctl.send({ cmd: 'bridge', on: settings.get('phone_bridge') !== false });
             if (remote) remote.onMsg(m);
             if (bridgeP) bridgeP.onMsg(m);
+            if (browserP) browserP.onMsg(m);
             if (m.ev === 'voice') voiceEv(m);
             if (m.ev === 'feed') feedsSave(m);
             if (m.ev === 'error') log.warn('jap-ridetube-d: ' + m.msg);
@@ -288,7 +291,7 @@ mgu.run({
         // the Search page's Voice search tile (and the phone's): the service pauses the video, records 6 s, Gemini (the
         // user's key from the Phone remote page; without one, service 0.5.19: the owner's server through the phone bridge)
         // writes it down; the words are searched as typed ones. An older service: the phone page
-        let voiceAt = 0;
+        let voiceAt = 0, voiceFor = null;   // voiceFor: 'browser' when the Browser page's microphone asked (its words opened there)
         function voiceStart() {
             if (!model.can('voice_car')) { if (remote && model.can('remote')) { show('remote'); remote.refresh(); } return; }
             if (Date.now() - voiceAt < 3000) return;
@@ -298,8 +301,11 @@ mgu.run({
         function voiceEv(m) {
             if (m.stage === 'listening') flash(translate('Speak now...'), 7000);
             else if (m.stage === 'recognizing') flash(translate('Recognizing...'), 20000);
-            else if (m.stage === 'done' && typeof m.text === 'string' && m.text.trim()) { note = null; search(m.text.trim()); }
-            else if (m.stage === 'error') {
+            else if (m.stage === 'done' && typeof m.text === 'string' && m.text.trim()) {
+                note = null;
+                if (voiceFor === 'browser' && browserP) { voiceFor = null; show('browser'); browserP.open(m.text.trim()); ui.open('VIEW'); } else search(m.text.trim());
+            } else if (m.stage === 'error') {
+                voiceFor = null;
                 flash(m.error === 'key' ? translate('Voice search needs a Gemini key: paste it on the Phone remote page')
                     : m.error === 'mic' ? translate('The car microphone did not record') : m.error === 'unclear' ? translate('No words heard - try again')
                         : translate('Voice search failed - try again'), 6000);
@@ -626,6 +632,8 @@ mgu.run({
             if (dir && !onCtl(a.ctls, x, y)) taps = { dir, t: now, x, y, n: 0, ctls: a.ctls };
         }
         if (ctx.onTouch) ctx.onTouch((phase, sx, sy) => {
+            // the Browser page's picture: a tap is a click on the web page, a drag scrolls it (browser.js)
+            if (mode === 'browser' && browserP && browserP.touch(phase, sx, sy)) return true;
             // a finger moved on the side pane's text: it scrolls (a line every PANE_LINE px); not moved, a tap as before
             const pb = paneBody;
             if (phase === 1) paneDrag = pb && mode === 'player' && sx / pb.s >= pb.x0 && sy / pb.s >= pb.y0 && sy / pb.s < pb.y1 ? { sy, top: paneTop, moved: false } : null;
@@ -970,6 +978,7 @@ mgu.run({
         // edge (the rail): back to Subscriptions (a playlist's: to Playlists). Both put the controller back on the tile it left from
         if (ctx.onBack) ctx.onBack((edge) => {
             if (mode === 'player') { goBack(browse); return true; }
+            if (mode === 'browser' && edge && browserP && browserP.back()) return true;   // the web page's Back, else its start page
             if (mode === 'channel' && edge) { goBack(chanFrom); return true; }
             if (mode === 'list' && edge) { goBack('pl'); return true; }
             if (edge && SEARCH_LINKS.some((link) => link[0] === mode)) { goBack('results'); return true; }
@@ -1005,7 +1014,7 @@ mgu.run({
             if (on !== videoShown) { videoShown = on; dirty = true; }
         }
         setInterval(() => { try { sync(); } catch (e) { log.error('sync', e); } }, 250);
-        ui.onVisible((name, v) => { if (name === 'VIEW') { sync(); dirty = true; } });
+        ui.onVisible((name, v) => { if (name === 'VIEW') { sync(); dirty = true; if (v && mode === 'browser' && browserP) browserP.shown(); } });
         if (ui.onFocus) ui.onFocus(() => sync());
         if (ctx.onLayout) ctx.onLayout(() => { dirty = true; });
 
@@ -1110,6 +1119,15 @@ mgu.run({
                 cv.line(x, y + 1, x, y - 8, 3.5, c); cv.line(x, y, x + 6, y + 4, 3.5, c);
             }, 'hist'],
         ];
+        // (0.7.10) the Browser (cap browser): a globe
+        const BROWSER = ['browser', 'Браузер', (cv, x, y, c) => {
+            cv.arc(x, y, 14, 17.5, 0, 360, c);
+            cv.line(x - 16, y, x + 16, y, 3, c);
+            cv.line(x - 13, y - 8, x + 13, y - 8, 2.5, c); cv.line(x - 13, y + 8, x + 13, y + 8, 2.5, c);
+            const m = [];
+            for (let k = 0; k <= 16; k++) { const a = (k / 16) * Math.PI * 2; m.push([x + 7 * Math.sin(a), y - 16 * Math.cos(a)]); }
+            cv.polyline(m, 2.5, c);
+        }];
         // pages of later packages: mode -> draw(cv), dispatched by render
         const PAGES = {};
         // while something plays: back to the player (the bar's Now playing, where the kit runs the screen)
@@ -1120,6 +1138,7 @@ mgu.run({
             const rail = RAIL.concat(RAIL_MORE.filter((r) => model.can(r[3])));
             if (cv.own && (model.can('dictionary') || words.length)) rail.push(['english', 'English', (c, x, y, ink) =>
                 c.text('EN', x, y + 7, 21, ink, { literal: true, font: 'bold', align: 'center' })]);
+            if (cv.own && model.can('browser')) rail.push(BROWSER);   // (0.7.10) the last entry: web pages and their videos
             const items = cv.own && model.active() ? rail.concat([PLAYING]) : rail;
             // where the kit runs the screen: a compact column from the top (12; 20/11: no empty band above Search), the
             // entries up to 100 apart; with the HMI's back column a panel from the screen's edge holds them (inset());
@@ -1463,6 +1482,7 @@ mgu.run({
             dirty = true;
         });
         if (ctx.onScroll) ctx.onScroll((dy) => {
+            if (mode === 'browser') return browserP ? browserP.scroll(dy) : false;   // (the web page, on the server)
             if (!browsing()) return false;
             const st = vs(mode), y = Math.max(0, Math.min(st.max, st.sy + dy)), moved = y !== st.sy;
             st.sy = y;
@@ -1544,6 +1564,13 @@ mgu.run({
         remote = require('./remote')({ model, send: (o) => ctl.send(o), changed, lang: getLanguage, say, fit, t: whole, message: whole, C, QR, focus: () => focusKey, get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; },
             bridge: bridgeP, bridgeOn: (on) => settings.set('phone_bridge', on) });
         PAGES.remote = remote.draw;
+        browserP = require('./browser')({ model, log, send: (o) => ctl.send(o), redraw: () => { dirty = true; kick(); }, flash, say, fit, clock, tri, C, W, H,
+            get X0() { return X0; }, get TOP() { return TOP; }, get OFF() { return OFF; }, get OFF2() { return OFF2; }, focus: () => focusKey,
+            setImage, decode: require('./jpeg'), file: path.join(ctx.dataDir, 'browser.json'), moving: () => parked.moving(),
+            spell: (title) => spell(ctx.app, title), toView: () => ui.open('VIEW'),
+            voice: () => { voiceFor = 'browser'; voiceStart(); }, play: (id, it) => play(id, it),
+            visible: () => mode === 'browser' && ui.isVisible('VIEW') });
+        PAGES.browser = browserP.draw;
         // a phone action, as a tap: a search shows its results, a video plays
         remote.onDo = (a) => { if (a.do === 'search') search(a.q, true); else play(a.id); changed(); };
         // the Search page (search.js): its row of tiles, then the results. A search just run, answered: the results

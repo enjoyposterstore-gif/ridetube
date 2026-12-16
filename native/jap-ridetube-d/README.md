@@ -214,6 +214,7 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"bridge_state","s":{"app":"0.7.7","screen":{"mode":"home","title":"Home"},"queue":[..],"opts":{..},"channel":"..","lang":"ru"}}` | 0.5.18, cap `bridge`: the app's part of what the phone shows (`bridge.js`); sent when it changes |
 | `{"cmd":"bridge","on":true}` | 0.5.18, cap `bridge`: the "Phone control over the internet" setting (kept in `state/bridge.json` with the car's key); not a bool: the status said again (`bridge`) |
 | `{"cmd":"voice_listen","lang":"auto"}` | 0.5.18, cap `voice_car`: a search said into the car's own microphone (6 s, `arecord`), written down by Gemini on the user's key (0.5.19: without one, the owner's server as for `dictionary`; asked as JSON `{speech, text}`, no speech heard → `unclear`, never words made up out of noise); the playing video paused meanwhile → `voice` |
+| `{"cmd":"browse","seq":N,"op":"open","url":"..",..}` | 0.6.0, cap `browser`: the browser page (below, "Browser"): an op on the page that a Chrome on the owner's server shows (`state` {since, wait}, `open` {url: an address or words to search}, `click` {x, y}, `scroll` {dy, dx?, x?, y?}, `type` {text, enter?}, `key` {key}, `back`, `forward`, `reload`, `stop`, `zoom` {d \| z}, `home`, `pause`, `watch`; any of them with `w`, `h` (the picture's px), `img`, `sv`) relayed to its `car_browse` → `browser` |
 | `{"cmd":"proxy","mode":"store\|off"}` | 0.5.3, cap `proxy`: the app's "Use the MGU Store's proxy" switch. `store` (the default) uses the Store's proxy when one is set there, `off` goes direct; kept in `state/proxy.json` → `{"ev":"proxy","mode","store"}` (`store`: whether the Store has a proxy set, a wrong one included; also sent when that changes, so the app's switch can follow the Store until the user flips it). Any other mode: `error` `bad proxy mode`. Only on or off: the address is the Store's alone (below, "Through the MGU Store's proxy"), so no client of the socket can send the account's traffic somewhere else |
 
 A command not in this table: `{"ev":"error","msg":"unknown cmd <cmd>"}`. A command of the table whose package has not
@@ -261,6 +262,7 @@ Daemon → app:
 - `{"ev":"phrases","id":"..","session":1,"index":0,"count":3,"start":1200,"end":3400,"text":"Hello","russian":"Привет","held":true}` identifies the cue held on screen. Times are milliseconds. Native Russian tracks use all overlapping cues. When there is no Russian track the app uses the existing Gemini translation for the cue window.
 - `{"ev":"bridge","on":true,"online":true,"phones":1,"url":"https://crmka.ecom-course.online/tools/mgu-youtube/"}` (0.5.18) the phone bridge: on, connected to the server, phones on its page in the last 40 s. Said after `hello` and on every change.
 - `{"ev":"bridge_do","do":"play","id":"..","items":[..]}` (0.5.18) a phone's action (checked in `bridge.js`): the app carries it out as the matching tap. `do`: play, toggle, pause, resume, next, prev, close, seek {ms}, skip {ms}, quality {q}, fill / repeat / audio_only / learn_panel {on}, open {page, q?, id?}, download / remove {id}, setting {key, value}, voice.
+- `{"ev":"browser","seq":N,"op":"..","v":..,"url":"..","title":"..","loading":false,"back":true,"fwd":false,"zoom":1.25,"sv":3,"watch":{"dur_s":229}|null,"drm":false,"err":null,"jpeg":"<base64>"?}` (0.6.0) `browse`'s answer, the server's as it is (the picture only when asked with `img` and newer than `sv`); `watch`: `{"id":"<9 letters or digits>__","title","dur_s"}` (a web video: `play` it) or `{"yt":"<YouTube id>"}`; a failure `{"error","code"?: drm|live|no_video,"status"?,"net"?}`.
 - `{"ev":"voice","stage":"listening"}` (0.5.18) `voice_listen`'s progress: listening, recognizing, then done {text} or error {error: key|mic|unclear|failed}.
 - 0.5.15, cap `dictionary` returns `{"ev":"dictionary","request":1,"word":"train","text":"поезд"}` or an error. The app stores successful word–translation pairs on the head unit.
 - 0.5.15, cap `voice` exposes voice search via Phone remote. Its authenticated `POST /api/voice` accepts supported audio up to 1 MiB and an optional `X-Dictation-Language` of `auto`, `en` or `ru`. The service returns the transcript to the phone for review. The existing send action submits the search.
@@ -518,6 +520,28 @@ computer) plays in the car as a download does. The server converts it (its `conv
   its size free besides `minFreeMb` (4 GB), stopped under `dlStopFreeMb`; 3 failures (not the network) give it up
   (`download` asks again). Once it is whole the server is told (`car_up` `done`) and drops its copy; `remove` tells it
   `drop` (never brought back by a list that still has it). One the server no longer lists, not whole here, goes.
+
+## Browser (0.6.0, cap `browser`)
+
+The car has no web engine: the app's Browser page shows a Google Chrome running on the owner's server (the bridge's
+server, its `browser/bd.js`: headless, sandboxed, one tab, ads and pop-ups blocked, never the server's own network).
+`browse` relays an op to its `car_browse` with the car's key (whether the phone bridge is on or not) and the answer
+comes back as `browser`: the page's state and its picture, a JPEG the app decodes and draws (it asks with its size
+in px, so the page is laid out for it). Search goes to Startpage (Google's results; Google itself refuses a server).
+
+- A video the page plays shows a Watch button. `watch`: a YouTube page answers its id (played as any); another one
+  is found by the server (a site yt-dlp knows - VK Video, Rutube, OK, Dzen, Vimeo... - through yt-dlp, else the HLS /
+  DASH / MP4 address the page's player fetched, with its headers) and made the car's format by its `conv/stream.py`
+  while the car pulls it: the answer is a web video's id (9 letters or digits and `__`), which `play` takes.
+  DRM-protected video (paid cinemas) and live streams cannot be watched (`code` drm / live).
+- A web video is local as an upload is (nothing asked of YouTube about it) but never kept as a download: `play`
+  pulls it into `cache/<id>` as it comes (`ytd.js --pull-stream` as the fetch uid, in place of `ytfetch.py`, with
+  ytfetch's lines: `{"ev":"meta","title","duration_s","chapters"}`, `{"ev":"audio_head","ms","bytes"}` - the
+  sound's first 10 minutes, there in seconds -, `{"ev":"video","ms","frames","bytes"}` as the index grows - a record
+  only once its bytes are here -, `{"ev":"audio_ready"}`, then `{"ev":"done"}` or `{"ev":"error","msg"}`): `car_stream` (a long-poll on the job's
+  progress) says what the server has, `car_file` brings it in Range pieces. It plays as soon as the head and
+  `startVideoMs` of video are here; the whole sound comes between the video's pieces. Whole: the server is told
+  (`car_up` `done`) and drops its copy (else after 6 hours). Gone from the server: `unavailable`, no retry.
 
 ## Phone remote (`remote.js`, `remote.html`, `remote-strings.json`)
 

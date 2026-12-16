@@ -23,8 +23,13 @@ const isVid = (id) => typeof id === 'string' && ID_RE.test(id);   // (String(['x
 // an upload's id (0.5.21, cap upload: a computer's video sent through the owner's server): 10 letters or digits and "_".
 // It passes ID_RE, so it lives in cache/ and saved/ as a download does, but it is never a YouTube id (those carry 64
 // bits: the last of their 11 characters is one of AEIMQUYcgkosw048), so nothing here ever asks YouTube about it
-const LOCAL_RE = /^[A-Za-z0-9]{10}_$/;
+// A web video's id (0.6.0, cap browser: the browser page's video, fetched and made the car's format on that server, its
+// conv/stream.py): 9 letters or digits and "__". Local as an upload is (nothing asked of YouTube), but never kept as a
+// download: it plays from cache/<id> as it comes, pulled from the server while it plays (fetchVideo: --pull-stream)
+const LOCAL_RE = /^(?:[A-Za-z0-9]{10}_|[A-Za-z0-9]{9}__)$/;
 const isLocal = (id) => typeof id === 'string' && LOCAL_RE.test(id);
+const STREAM_RE = /^[A-Za-z0-9]{9}__$/;
+const isStream = (id) => typeof id === 'string' && STREAM_RE.test(id);
 const UPLOAD_FILES = ['meta.json', 'thumb.rgba', 'index.bin', 'audio.m4a', 'video.h264'];   // the order they come in (the video last)
 const SOURCE_ID = 1046, SINK_ID = 1024;
 const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
@@ -33,13 +38,13 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.5.21';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.6.0';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-15';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload', 'browser'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay: the only place reports go. A URL with a query is posted to as it is (the owner's server, which
 // keeps them for its logs.php), else <url>/v1/report (the relay's protocol). MGU_YT_REPORT_URL or opts.reportUrl override it
@@ -73,6 +78,7 @@ function defaults() {
         bridgeCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--bridge'],
         pullCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--pull'],   // an upload's files (0.5.21)
         pullPiece: 16 << 20, // one Range request of an upload (the server answers at most 16 MiB)
+        pullStreamCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--pull-stream'],   // a web video (0.6.0)
         ytRequest: null,     // null: each request in a child as the fetch uid (fetchRequest)
         // the fetch uid's pick (pickFetchUid) and the helper it runs
         stateDir: env.MGU_YT_STATE || '/var/opt/jap-ridetube-d/state',
@@ -2157,6 +2163,7 @@ Daemon.prototype.onLine = function (line) {
     case 'bridge_state': return this.bridge.appState(m.s);   // 0.5.18: the phone bridge
     case 'bridge': return this.bridge.setOn(m.on);
     case 'voice_listen': return this.voiceListen(m.lang);
+    case 'browse': return this.browse(m);   // 0.6.0: the browser page
     default: return this.emit({ ev: 'error', msg: 'unknown cmd ' + m.cmd });
     }
 };
@@ -3740,6 +3747,37 @@ Daemon.prototype.report = function (app, health) {
         os: lastBytes(red(lines(path.join(this.opts.etcDir, 'os-release')).slice(0, 5)), OS_MAX).join('\n'),
         log: lastBytes(red(log), REPORT_MAX).join('\n') };
 };
+// ---- the browser (0.6.0, cap browser): the app's web page is a Chrome on the owner's server (its browser/bd.js), reached
+// through the bridge's server (api.php car_browse) with the car's key, whether the phone bridge is on or not. An op
+// {seq, op, ...} goes as it is (the server checks every field again), its answer comes back as ev browser {seq, op, ...}:
+// the page's state and, asked with img, its picture (jpeg: base64; the app decodes it). watch: {yt} (a YouTube page:
+// the app plays it as any) | {id, title, dur_s} (a web video: play(id) pulls it as the server makes it) | {error, code}.
+const BROWSE_OPS = ['state', 'open', 'click', 'scroll', 'type', 'key', 'back', 'forward', 'reload', 'stop', 'zoom', 'home', 'pause', 'watch'];
+const BROWSE_FIELDS = ['url', 'x', 'y', 'dx', 'dy', 'text', 'enter', 'key', 'w', 'h', 'z', 'd', 'img', 'sv', 'since', 'wait'];
+Daemon.prototype.browse = function (m) {
+    const seq = Number.isSafeInteger(m.seq) ? m.seq : 0, op = m.op;
+    const tell = (o) => this.emit(Object.assign({}, o, { ev: 'browser', seq: seq, op: typeof op === 'string' ? op.slice(0, 20) : '' }));
+    if (BROWSE_OPS.indexOf(op) < 0) return tell({ error: 'bad op' });
+    if (!this.bridge || !this.bridgeWanted()) return tell({ error: 'no_bridge' });
+    const body = { op: op };
+    BROWSE_FIELDS.forEach((k) => { if (m[k] !== undefined) body[k] = m[k]; });
+    const b = this.bridge, ms = op === 'watch' ? 95000 : op === 'state' && m.wait ? 45000 : 50000;
+    return Promise.resolve().then(() => b.h.request('POST', b.url + '?a=car_browse', b.headers(), body, ms)).then((r) => {
+        let j = null;
+        try { j = JSON.parse(r.body); } catch (e) { /* not JSON */ }
+        if (r.status !== 200 || !j || typeof j !== 'object' || Array.isArray(j)) return tell({ error: j && typeof j.error === 'string' ? j.error.slice(0, 200) : 'HTTP ' + r.status, status: r.status });
+        if (op === 'watch' && j.id !== undefined && !isStream(j.id)) return tell({ error: 'bad id', code: 'no_video' });
+        return tell(j);
+    }, (e) => tell({ error: String(e.message).slice(0, 200), net: true }));
+};
+// a web video's puller (ytd.js --pull-stream, as the fetch uid), for fetchVideo: the car's key on stdin, never in argv
+Daemon.prototype.spawnStreamPull = function (id, dir) {
+    if (!this.bridge) throw new Error('web video: no bridge');
+    const child = this.spawnFetchUid(this.opts.pullStreamCmd, [], true);
+    child.stdin.on('error', () => { /* it died: close says */ });
+    child.stdin.end(JSON.stringify({ url: this.bridge.url, key: this.bridge.load().key, ua: 'jap-ridetube-d/' + VERSION, id: id, dir: dir }) + '\n');
+    return child;
+};
 // ---- the phone bridge (bridge.js; 0.5.18)
 // on the car (root), or where a test hands its own request function: never from a developer's machine by itself
 Daemon.prototype.bridgeWanted = function () {
@@ -3986,7 +4024,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     this.settle = null;
     this.fullReady = true;
     let headMs = null;
-    if (!isPlayable(dir) && isLocal(id)) return this.failPlayback('upload: not on the car yet');   // (nothing to fetch it from)
+    if (!isPlayable(dir) && isLocal(id) && !isStream(id)) return this.failPlayback('upload: not on the car yet');   // (nothing to fetch it from; a web video comes from the server)
     if (!isPlayable(dir)) {
         this.fullReady = false;
         this.setState('preparing');
@@ -4005,7 +4043,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
                 if (/^vp9:/.test(e.message) && !vp9Again) { vp9Again = true; k--; continue; } // again at once, as H.264
                 // the video itself refused (gone, private, members, age): no retry; else the network, maybe back soon
                 if (k >= waits.length || PERMANENT_RE.test(e.message)) {
-                    if (!PERMANENT_RE.test(e.message)) this.ytdlpSoon();   // after the retries: maybe a YouTube change
+                    if (!PERMANENT_RE.test(e.message) && !isLocal(id)) this.ytdlpSoon();   // after the retries: maybe a YouTube change (not for a web video)
                     return this.failPlayback('fetch: ' + e.message);
                 }
                 // the retry extracts again (its stream URLs may be what failed: another uplink), without --info. Root never
@@ -4163,8 +4201,9 @@ Daemon.prototype.waitFull = function (ms) {
 // {ms, videoOnly} for a restream (the video again from ms). 'again' keeps the play's way (streaming or whole).
 Daemon.prototype.fetchVideo = function (id, dir, how, at) {
     return new Promise((resolve, reject) => {
-        const again = how === 'again', c = this.cur;
-        const stream = at ? true : again ? !!c.stream : !this.isSaved(id);
+        const again = how === 'again', c = this.cur, web = isStream(id);
+        // a web video: whole into dir as the server makes it (no window: the server has the rest, not YouTube)
+        const stream = web ? false : at ? true : again ? !!c.stream : !this.isSaved(id);
         const vram = stream && this.ram ? path.join(this.ram, id) : null, win = path.join(dir, 'win');
         const startMs = at ? at.ms : (!again && this.restart ? Math.floor(this.restart.ms) || 0 : (again ? this.elapsed : 0));
         if (!again) {
@@ -4185,13 +4224,14 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
         const sargs = !stream ? [] : ['--stream', this.opts.streamAheadMs + ',' + this.opts.streamBehindMs]
             .concat(vram ? ['--video-dir', vram, '--budget', String(this.opts.ramBudget)] : [], startMs > 0 ? ['--start-ms', String(startMs)] : [],
                 at && at.videoOnly ? ['--video-only'] : []);
-        const child = this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(this.cur.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], info, sargs, this.pyzArgs(), ['--', id, dir]));
+        const child = web ? this.spawnStreamPull(id, dir)
+            : this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(this.cur.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], info, sargs, this.pyzArgs(), ['--', id, dir]));
         if (child.stdin) child.stdin.on('error', () => { /* it ended: close says */ });
         this.fetcher = child;
         this.preparing = id;
         this.fetchedMs = stream ? startMs : 0;
         if (stream) { c.stream = true; c.lowMs = startMs; c.fedMax = startMs; }
-        let audio = again && this.fullReady, head = null, done = false, started = again, err = null, ytdecAgain = again;
+        let audio = again && this.fullReady, head = null, done = false, started = again, err = null, ytdecAgain = again && !web;   // (a web video's pull goes on: its index is not begun again)
         const pct = (p) => {
             p = Math.min(99, Math.max(this.pct, Math.round(p)));
             if (p !== this.pct && this.state === 'preparing') { this.pct = p; this.sendState(); }
@@ -4271,7 +4311,7 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
             check();
             this.checkBuffering();
         }));
-        readline.createInterface({ input: child.stderr }).on('line', (l) => this.log('ytfetch: ' + l));
+        readline.createInterface({ input: child.stderr }).on('line', (l) => this.log((web ? 'pull-stream: ' : 'ytfetch: ') + l));
         child.on('error', (e) => end(e.message));
         child.on('close', (code, sig) => end(sig ? 'killed ' + sig : 'exit ' + code)); // close: after its last line
     });
@@ -4958,7 +4998,7 @@ Daemon.prototype.close = async function () {
     if (this.server) this.server.close();
 };
 
-module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady, isLocal: isLocal, pullUpload: pullUpload };
+module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady, isLocal: isLocal, pullUpload: pullUpload, isStream: isStream, pullStream: pullStream };
 
 // the head unit's date (YYYY-MM-DD) when its clock is provably wrong (before BUILT), else null. A clock ahead of real
 // time cannot be proven wrong: it gets nothing
@@ -5060,6 +5100,164 @@ async function pullUpload(job, lookup, via, out) {
     out({ ev: 'done' });
 }
 
+// ---- a web video's puller (ytd.js --pull-stream, as the fetch uid; 0.6.0): one job on stdin {url, key, ua, id, dir}.
+// The server's conv/stream.py makes the page's video the car's format while this pulls it: car_stream (a long-poll on
+// its progress) says what is there, car_file brings it in Range pieces. Its lines are ytfetch.py's, as fetchVideo reads
+// a fetch's: meta, audio_head {ms} (audio.head.m4a whole: the sound's first minutes, there in seconds), video {ms} (the
+// video's bytes, then their index records, then the count: the order ytdec reads them in), audio_ready (audio.m4a
+// whole; two of its pieces go between two of the video's until then), done, or error {msg} (the server failing it:
+// "can't play", its job gone: "unavailable", PERMANENT_RE's). A cut pull ('again') goes on from the files as they are.
+const STREAM_PIECE = 4 << 20, STREAM_MIN_FREE_MB = 256, IDX_HDR = 32, IDX_REC = 17;
+async function pullStream(job, lookup, via, out) {
+    if (!job || !isStream(job.id) || !path.isAbsolute(String(job.dir)) || !/^https?:\/\//.test(String(job.url))) throw new Error('bad job');
+    const H = { 'X-Car-Key': job.key, 'User-Agent': job.ua || 'jap-ridetube-d' }, f = (n) => path.join(job.dir, n), piece = Number(job.piece) >= 65536 ? Number(job.piece) : STREAM_PIECE;
+    const size = (p) => { try { return fs.lstatSync(p).size; } catch (e) { return -1; } };
+    const open = (p) => fs.openSync(p, fs.existsSync(p) ? 'r+' : 'w+', 0o644);
+    const int = (x) => (Number.isSafeInteger(x) && x >= 0 ? x : 0);
+    // bytes a..b of the server's file name, each piece to put(chunk, at) as it comes (a cut piece goes on from what came)
+    const range = async (name, a, b, put) => {
+        let tries = 0;
+        while (a <= b) {
+            let r = null, e = null, n = 0;
+            const at = a;
+            try {
+                r = await streamGet(job.url + '?a=car_file&id=' + job.id + '&f=' + name, Object.assign({ Range: 'bytes=' + a + '-' + b }, H), 206, 30000, lookup, via,
+                    (c) => { if (n + c.length > b - at + 1) throw new Error(name + ': more than asked'); put(c, at + n); n += c.length; });
+            } catch (x) { e = x; }
+            a = at + n;
+            if (r && r.status === 206 && a > b) return;
+            if (r && r.status === 404) throw new Error('web video unavailable: gone from the server');
+            if (r && r.status !== 206 && r.status !== 403 && r.status < 500) throw new Error(name + ': HTTP ' + r.status);
+            if (n > 0) tries = 0;
+            if (++tries > 5) throw Object.assign(e || new Error(name + ': HTTP ' + (r ? r.status : '?')), { net: true });
+            await sleep([2000, 5000, 10000, 20000, 30000][tries - 1]);
+        }
+    };
+    const toFd = (fd) => (c, at) => fs.writeSync(fd, c, 0, c.length, at);
+    const toBuf = (a, b) => { const buf = Buffer.alloc(b - a + 1); return { buf: buf, put: (c, at) => c.copy(buf, at - a) }; };
+    const status = async (since) => {
+        for (let tries = 0; ; tries++) {
+            let r = null, e = null;
+            try { r = await ytRequest('GET', job.url + '?a=car_stream&id=' + job.id + '&since=' + since, H, null, 35000, lookup, via); } catch (x) { e = x; }
+            if (r && r.status === 200) {
+                let s = null;
+                try { s = JSON.parse(r.body); } catch (x) { /* bad */ }
+                if (s && typeof s === 'object' && s.video && typeof s.video === 'object') return s;
+            }
+            if (r && r.status === 404) throw new Error('web video unavailable: gone from the server');
+            if (tries >= 5) throw Object.assign(e || new Error('car_stream: HTTP ' + (r ? r.status : '?')), { net: true });
+            await sleep([2000, 5000, 10000, 20000, 30000][tries]);
+        }
+    };
+    let done = false, afd = null;
+    const vfd = open(f('video.h264.part')), ifd = open(f('index.bin'));
+    try {
+        let vHave = Math.max(0, size(f('video.h264.part'))), count = Math.max(0, Math.floor((size(f('index.bin')) - IDX_HDR) / IDX_REC)), ms = 0;
+        const setCount = () => { const c = Buffer.alloc(4); c.writeUInt32LE(count, 0); fs.writeSync(ifd, c, 0, 4, 16); };
+        if (count) {   // a cut pull: on from its last whole record (whose bytes are here: records come after them)
+            fs.ftruncateSync(ifd, IDX_HDR + count * IDX_REC);
+            setCount();
+            const last = Buffer.alloc(IDX_REC);
+            fs.readSync(ifd, last, 0, IDX_REC, IDX_HDR + (count - 1) * IDX_REC);
+            ms = last.readUInt32LE(0);
+        } else fs.ftruncateSync(ifd, 0);
+        let pend = Buffer.alloc(0);   // the server's records from record `count` on, not written yet: their bytes are not all here
+        // the records whose bytes are here go into index.bin, then the count (ytdec reads them in that order)
+        const flush = () => {
+            let n = 0;
+            while ((n + 1) * IDX_REC <= pend.length) {
+                const o = n * IDX_REC, pos = pend.readUInt32LE(o + 4) + pend.readUInt32LE(o + 8) * 4294967296, len = pend.readUInt32LE(o + 12);
+                if (pos + len > vHave) break;
+                ms = Math.max(ms, pend.readUInt32LE(o));
+                n++;
+            }
+            if (!n) return;
+            fs.writeSync(ifd, pend, 0, n * IDX_REC, IDX_HDR + count * IDX_REC);
+            count += n;
+            pend = pend.slice(n * IDX_REC);
+            setCount();
+            out({ ev: 'video', ms: ms, frames: count, bytes: vHave });
+        };
+        let aHave = Math.max(0, size(f('audio.m4a.part'))), audioDone = size(f('audio.m4a')) > 0, headSaid = size(f('audio.head.m4a')) > 0;
+        if (!audioDone) afd = open(f('audio.m4a.part'));
+        let since = -1, metaSaid = false, lastFree = vHave;
+        const room = () => {   // the whole video lands on /var/opt, shared with the Store and the other tools: stop before it fills
+            if (vHave - lastFree < 64 << 20) return;
+            lastFree = vHave;
+            const free = freeMb(job.dir);
+            if (free !== null && free < STREAM_MIN_FREE_MB) throw new Error('head unit storage almost full (' + free + ' MiB free): video stopped');
+        };
+        for (;;) {
+            const s = await status(since);
+            since = int(s.v);
+            if (s.state === 'failed') throw new Error('the server can\'t play this video: ' + String(s.error || 'failed').slice(0, 60));
+            if (!metaSaid && (s.title || s.dur_s)) {
+                metaSaid = true;
+                out({ ev: 'meta', title: String(s.title || '').slice(0, 300), duration_s: int(s.dur_s) || null, chapters: [] });
+            }
+            const audioSize = int(s.audio);
+            const audioPiece = async () => {   // the next piece of the whole sound; whole: renamed, said
+                if (audioDone || !audioSize) return;
+                if (aHave < audioSize) { const b = Math.min(audioSize, aHave + piece) - 1; await range('audio.m4a', aHave, b, toFd(afd)); aHave = b + 1; }
+                if (aHave >= audioSize) {
+                    fs.closeSync(afd);
+                    afd = null;
+                    fs.renameSync(f('audio.m4a.part'), f('audio.m4a'));
+                    audioDone = true;
+                    out({ ev: 'audio_ready' });
+                }
+            };
+            // the head first (the sound's first minutes, a few MB), unless the whole sound is there already
+            const hs = s.head && typeof s.head === 'object' ? int(s.head.size) : 0;
+            if (!audioDone && !headSaid && hs && !audioSize) {
+                const hfd = open(f('audio.head.m4a.part'));
+                try { await range('audio.head.m4a', Math.max(0, size(f('audio.head.m4a.part'))), hs - 1, toFd(hfd)); } finally { fs.closeSync(hfd); }
+                fs.renameSync(f('audio.head.m4a.part'), f('audio.head.m4a'));
+                headSaid = true;
+                out({ ev: 'audio_head', ms: int(s.head.ms), bytes: hs });
+            }
+            // no head (a short video, or the whole sound came first): the whole sound before the video
+            if (!audioDone && !headSaid && audioSize) while (!audioDone) await audioPiece();
+            // the records the server has, kept until their bytes are here (the index is small: 17 bytes a frame)
+            const vb = int(s.video.bytes), vc = int(s.video.count), have = count + pend.length / IDX_REC;
+            if (vc > have) {
+                if (count === 0 && size(f('index.bin')) < IDX_HDR) {   // the header, its count 0 until records are written
+                    const h = toBuf(0, IDX_HDR - 1);
+                    await range('index.bin', 0, IDX_HDR - 1, h.put);
+                    h.buf.writeUInt32LE(0, 16);
+                    fs.writeSync(ifd, h.buf, 0, IDX_HDR, 0);
+                }
+                const a = IDX_HDR + have * IDX_REC, r = toBuf(a, IDX_HDR + vc * IDX_REC - 1);
+                await range('index.bin', a, IDX_HDR + vc * IDX_REC - 1, r.put);
+                pend = Buffer.concat([pend, r.buf]);
+            }
+            flush();
+            while (vHave < vb) {
+                const b = Math.min(vb, vHave + piece) - 1;
+                await range('video.h264', vHave, b, toFd(vfd));
+                vHave = b + 1;
+                flush();
+                room();
+                if (ms > 20000) { await audioPiece(); await audioPiece(); }   // (the sound whole before its head runs out)
+            }
+            if (s.state === 'done' && vHave >= vb && !pend.length && count >= vc) {
+                while (!audioDone) await audioPiece();
+                if (!audioDone) throw new Error('web video: no sound');
+                done = true;
+                break;
+            }
+        }
+    } finally {
+        fs.closeSync(vfd);
+        fs.closeSync(ifd);
+        if (afd !== null) { try { fs.closeSync(afd); } catch (e) { /* closed */ } }
+    }
+    fs.renameSync(f('video.h264.part'), f('video.h264'));
+    out({ ev: 'done' });
+    // the server lets its copy go (the car has it all; else it goes by itself after 6 h)
+    await ytRequest('POST', job.url + '?a=car_up', H, { id: job.id, done: true }, 15000, lookup, via).catch(() => undefined);
+}
+
 if (require.main === module && process.argv[2] === '--someip-gen') {
     someipGen(process.argv[3], process.argv[4], process.argv[5], JSON.parse(process.argv[6] || '[]'));
 } else if (require.main === module && process.argv[2] === '--fetch') {
@@ -5084,6 +5282,18 @@ if (require.main === module && process.argv[2] === '--someip-gen') {
         try { job = JSON.parse(input); } catch (e) { /* bad */ }
         pullUpload(job, uplinkLookup(), proxy.fromEnv(), out).catch((e) => out(Object.assign({ ev: 'error', msg: String(e.message) }, e.gone ? { gone: true } : {},
             e.net || NET_RE.test(String(e.message)) ? { net: true } : {}))).then(() => process.stdout.write('', () => process.exit(0)));
+    });
+} else if (require.main === module && process.argv[2] === '--pull-stream') {
+    // a web video's puller (as the fetch uid): one job from stdin, ytfetch.py's lines on stdout (pullStream)
+    let input = '';
+    const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (d) => { input += d; });
+    process.stdin.on('end', () => {
+        let job = null;
+        try { job = JSON.parse(input); } catch (e) { /* bad */ }
+        pullStream(job, uplinkLookup(), proxy.fromEnv(), out).then(() => process.stdout.write('', () => process.exit(0)),
+            (e) => { out({ ev: 'error', msg: String(e.message).slice(0, 300) }); process.stdout.write('', () => process.exit(1)); });
     });
 } else if (require.main === module && process.argv[2] === '--bridge') {
     // the bridge child (as the fetch uid): request lines on stdin, their answers on stdout, until stdin closes
