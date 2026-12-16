@@ -174,7 +174,9 @@ async function main() {
     await t('library: nothing downloaded yet; thumb read from the cache', async () => {
         c.clear();
         c.send({ cmd: 'library' });
-        assert.deepStrictEqual(await c.waitFor((x) => x.ev === 'library'), { ev: 'library', items: [] });
+        const lib0 = await c.waitFor((x) => x.ev === 'library');
+        assert.deepStrictEqual(lib0.items, []);
+        assert.ok(lib0.free_mb > 0 && lib0.total_mb >= lib0.free_mb, 'the space where the downloads go (0.5.21: df)');
         c.send({ cmd: 'thumb', id: 'DemoVideo01' });
         const th = await c.waitFor((x) => x.ev === 'thumb');
         assert.strictEqual(Buffer.from(th.rgba, 'base64').length, 57600);
@@ -3110,8 +3112,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });
@@ -5928,6 +5930,115 @@ async function main() {
             const k = dd.known();
             assert.ok(k.ids.DLVIDEO0008 === 'v' && k.titles.indexOf('Fetched DLVIDEO0008') >= 0);
         });
+
+        // ======== 0.5.21 uploads: a computer's video through the owner's server (its car_file pieces), pulled by
+        // `ytd.js --pull` into the video's folder; the server's stages in the library; nothing asked of YouTube
+        {
+            const http = require('http'), crypto = require('crypto');
+            const UP1 = 'UploadTst1_', UP2 = 'UploadTst2_', UP3 = 'UploadTst3_';
+            const mkFiles = (id) => ({ 'meta.json': Buffer.from(JSON.stringify({ id: id, title: 'Film ' + id, channel: '', duration_s: 7, chapters: [] })),
+                'thumb.rgba': Buffer.alloc(230400, 7), 'index.bin': crypto.randomBytes(5000), 'audio.m4a': crypto.randomBytes(300000), 'video.h264': crypto.randomBytes(700000) });
+            const F = { [UP1]: mkFiles(UP1), [UP2]: mkFiles(UP2), [UP3]: mkFiles(UP3) };
+            const listed = (id, extra) => Object.assign({ id: id, title: 'Film ' + id, state: 'ready', dur_s: 7, at: Date.now(),
+                files: Object.keys(F[id]).map((n) => [n, F[id][n].length]) }, extra || {});
+            const hits = [], acks = [];
+            let cut = null, gone = {};
+            const key = dd.bridge.load().key;
+            const srv = http.createServer((req, res) => {
+                const u = require('url').parse(req.url, true), b = F[u.query.id] && F[u.query.id][u.query.f];
+                if (u.query.a !== 'car_file') { res.writeHead(400); return res.end(); }
+                hits.push(u.query.id + ' ' + u.query.f + ' ' + req.headers.range);
+                if (req.headers['x-car-key'] !== key) { res.writeHead(403); return res.end(); }
+                if (!b || gone[u.query.id]) { res.writeHead(404); return res.end(); }
+                const m = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range)), a = Number(m[1]), e = Math.min(Number(m[2]), b.length - 1);
+                res.writeHead(206, { 'Content-Range': 'bytes ' + a + '-' + e + '/' + b.length, 'Content-Length': e - a + 1 });
+                if (cut && cut.id === u.query.id && cut.f === u.query.f) { cut = null; res.write(b.slice(a, a + 1000)); return setTimeout(() => res.destroy(), 50); }   // the link drops mid-piece
+                return res.end(b.slice(a, e + 1));
+            });
+            await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+            const base = 'http://127.0.0.1:' + srv.address().port + '/api.php';
+            dd.opts.bridgeRequest = (m, u, h, body) => { acks.push(Object.assign({ url: u.replace(base, '') }, body)); return Promise.resolve({ status: 200, body: '{"ok":true}' }); };
+            dd.bridge.url = base;
+            dd.bridge.online = true;
+            dd.opts.pullPiece = 100000;
+            free = 8000;
+            const same = (id) => Object.keys(F[id]).every((n) => { try { return fs.readFileSync(path.join(vdir(id), n)).equals(F[id][n]); } catch (e) { return false; } });
+
+            await t('uploads: the server\'s stages show first in the library; a ready one is marked, pulled in Range pieces (the video last) and the server told done', async () => {
+                if (dd.state !== 'idle') { send({ cmd: 'stop' }); await waitUntil(() => dd.state === 'idle' || dd.state === 'error'); }
+                send({ cmd: 'library' });
+                dd.uploadsSeen([{ id: 'UpConvert1_', title: 'Converting', state: 'converting', pct: 40, at: 2 }, { id: 'NotAnUpld01', state: 'ready', title: 'x' }]);
+                let it = await lib((x) => x.some((y) => y.id === 'UpConvert1_'));
+                assert.deepStrictEqual(it[0], { id: 'UpConvert1_', title: 'Converting', channel: '', duration_s: null, ready: false, local: true, server: 'converting', pct: 40 });
+                assert.ok(!it.some((y) => y.id === 'NotAnUpld01'), 'a YouTube-shaped id is never an upload');
+                const lev = await dc.waitFor((x) => x.ev === 'library');
+                assert.strictEqual(lev.free_mb, 8000, 'the space comes with the library');
+                send({ cmd: 'library' });
+                dd.uploadsSeen([listed(UP1)]);
+                it = await lib((x) => x.some((y) => y.id === UP1 && y.ready), 15000);
+                assert.ok(same(UP1), 'every file whole');
+                assert.ok(!it.some((y) => y.id === 'UpConvert1_'), 'gone from the server\'s list: gone from the library');
+                assert.deepStrictEqual(it.find((y) => y.id === UP1), { id: UP1, title: 'Film ' + UP1, channel: '', duration_s: 7, ready: true, local: true });
+                const mk1 = marker(UP1);
+                assert.ok(mk1.local === true && mk1.duration_s === 7 && mk1.size === 1235400 + F[UP1]['meta.json'].length, 'the marker: an upload');
+                const vh = hits.filter((h) => h.indexOf(UP1 + ' video.h264') === 0);
+                assert.deepStrictEqual(vh.slice(0, 3), [UP1 + ' video.h264 bytes=0-99999', UP1 + ' video.h264 bytes=100000-199999', UP1 + ' video.h264 bytes=200000-299999']);
+                assert.strictEqual(vh.length, 7, '700000 bytes in pieces of 100000');
+                assert.ok(hits.indexOf(UP1 + ' meta.json bytes=0-' + (F[UP1]['meta.json'].length - 1)) < hits.indexOf(vh[0]), 'the video last');
+                await waitUntil(() => acks.some((a) => a.url === '?a=car_up' && a.id === UP1 && a.done === true));
+                assert.ok(has(/^upload UploadTst1_: on the car$/) === 1);
+            });
+
+            await t('uploads: a cut pull goes on from its .part (the link dropped mid-piece): nothing fetched twice', async () => {
+                cut = { id: UP2, f: 'video.h264' };
+                dd.uploadsSeen([listed(UP2)]);
+                await lib((x) => x.some((y) => y.id === UP2 && y.ready), 20000);
+                assert.ok(same(UP2));
+                const vh = hits.filter((h) => h.indexOf(UP2 + ' video.h264') === 0);
+                assert.deepStrictEqual(vh.slice(0, 2), [UP2 + ' video.h264 bytes=0-99999', UP2 + ' video.h264 bytes=1000-100999'], 'on from the 1000 bytes it had');
+            });
+
+            await t('uploads: gone from the server before it was whole: its marker and pieces go; removed here: the server told (drop), never brought back', async () => {
+                gone[UP3] = true;
+                dd.uploadsSeen([listed(UP3)]);
+                await waitUntil(() => has(/^upload UploadTst3_: the server no longer has it$/) === 1, 8000);
+                await waitUntil(() => !fs.existsSync(path.join(dcache, 'saved', UP3)) && !fs.existsSync(vdir(UP3)));
+                delete gone[UP3];
+                dd.uploadsSeen([listed(UP2), { id: UP3, title: 'Again', state: 'converting', pct: 5, at: 1 }]);
+                assert.ok(!fs.existsSync(path.join(dcache, 'saved', UP3)), 'not ready there: not marked here');
+                assert.ok(fs.existsSync(path.join(dcache, 'saved', UP1)), 'whole here: kept though the server dropped it');
+                send({ cmd: 'remove', id: UP2 });
+                await waitUntil(() => acks.some((a) => a.id === UP2 && a.drop === true) && !fs.existsSync(vdir(UP2)));
+                const n = acks.filter((a) => a.id === UP2 && a.drop === true).length;
+                dd.uploadsSeen([listed(UP2)]);   // the drop lost: still listed
+                assert.ok(!fs.existsSync(path.join(dcache, 'saved', UP2)), 'not brought back');
+                await waitUntil(() => acks.filter((a) => a.id === UP2 && a.drop === true).length === n + 1);
+            });
+
+            await t('uploads: nothing asked of YouTube (related, comments, learn, summary answer at once); one not here fails its play without a fetch; one here plays', async () => {
+                const yt = dd.opts.ytRequest, asked = [];
+                dd.opts.ytRequest = (m, u) => { asked.push(u); return Promise.reject(new Error('no YouTube for uploads')); };
+                send({ cmd: 'related', id: UP1 });
+                assert.deepStrictEqual((await dc.waitFor((x) => x.ev === 'related')).items, []);
+                send({ cmd: 'comments', id: UP1 });
+                assert.deepStrictEqual((await dc.waitFor((x) => x.ev === 'comments')).items, []);
+                send({ cmd: 'learn', id: UP1, start: 0 });
+                assert.strictEqual((await dc.waitFor((x) => x.ev === 'learn')).error, 'no_en');
+                send({ cmd: 'summary', id: UP1 });
+                assert.strictEqual((await dc.waitFor((x) => x.ev === 'summary')).error, 'noask');
+                send({ cmd: 'play', id: 'Missing001_', rect: '1280x720' });
+                assert.strictEqual((await dc.waitFor((x) => x.ev === 'error')).msg, 'upload: not on the car yet');
+                send({ cmd: 'play', id: UP1, rect: '1280x720' });
+                await dc.waitFor((x) => x.ev === 'state' && x.state === 'playing');
+                send({ cmd: 'stop' });
+                await dc.waitFor((x) => x.ev === 'state' && x.state === 'idle');
+                assert.deepStrictEqual(asked, [], 'no request at all');
+                assert.ok(same(UP1), 'still there after its play');
+                dd.opts.ytRequest = yt;
+            });
+            dd.opts.bridgeRequest = null;
+            srv.close();
+        }
         dc.destroy();
         await dd.close();
     }

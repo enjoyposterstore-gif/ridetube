@@ -17,7 +17,8 @@
  *                    searches, Clear; then the last search's results, a grid
  *           pl       the account's playlists, a grid (the first video's picture, the video count); one opens as
  *           list     its videos, a grid (the controller pushed left at the rail: back to Playlists)
- *           library  (cap download) Continue watching and On this car: the downloads, played with no network
+ *           library  (cap download) Continue watching and On this car: the downloads, played with no network;
+ *                    0.7.9: tabs From YouTube / From computer (cap upload) and the car's free space
  *           Not signed in, on a feed page: the sign-in card, a QR code for google.com/device and the code to
  *           enter there (the daemon's TV device sign-in: it keeps the account, the app never sees a token).
  *           The page scrolls (a finger, the controller turned on the page); the controller pushed or turned onto
@@ -176,6 +177,7 @@ mgu.run({
         let words = [], wordsPage = 0, wordRequest = 0, pendingWord = null, wordNotice = '';
         const wordKey = (word) => word.toLowerCase().replace(/’/g, "'");
         let englishTab = 'dictionary';
+        let libTab = 'yt';   // (0.7.9) the Library's tab: yt (the YouTube downloads) | pc (videos from a computer, cap upload)
         function writeWords(updated) {
             const tmp = dictionaryPath + '.tmp';
             fs.writeFileSync(tmp, JSON.stringify(updated) + '\n', { mode: 0o600 });
@@ -440,11 +442,12 @@ mgu.run({
         const QUALITIES = ['auto', '720', '480', '360'];   // app.json's Video quality values, in the button's order
         // queue: the list's videos after the one playing (next first); prevs: those before it (the nearest last)
         let queue = [], prevs = [], nextAt = 0;
-        const playable = (r) => r && !r.act && !r.live && /^[\w-]{11}$/.test(r.id);
+        const playable = (r) => r && !r.act && !r.live && /^[\w-]{11}$/.test(r.id) && !(r.local && r.ready === false);   // (an upload not on the car yet: nothing to play)
         // a live stream (live:true): the service can't play it yet, so it is not asked; a short note on the page says so
         // stay: play it without showing the player (a steering-wheel skip while browsing, the sound playing on)
         function play(id, it, list, stay) {
             if (it && it.live) { flash(whole("Live videos can't be played yet")); return; }
+            if (it && it.local && it.ready === false) { flash('Видео ещё не в машине: ' + dlText(it)); return; }   // (0.7.9) an upload on its way
             if (!stay) show('player');
             if (list) {
                 const i = list.findIndex((r) => r.id === id);
@@ -1178,17 +1181,64 @@ mgu.run({
             else if (meta) cv.text(fit(cv, meta, 20, TW, LIT), x, my, 20, C.dim, LIT);
         }
         // a download's state, as its tile and the player's button say it
-        const dlText = (r) => (r.error === 'not enough space' ? translate('Not enough space') : r.error ? translate('Download failed')
+        const dlText = (r) => (r.server === 'uploading' ? 'Загружается на сервер ' + (r.pct || 0) + ' %'
+            : r.server === 'converting' ? 'Сервер готовит видео ' + (r.pct || 0) + ' %' : r.server === 'queued' ? 'В очереди на сервере'
+            : r.error === 'conversion failed' ? 'Сервер не смог открыть файл'
+            : r.error === 'not enough space' ? translate('Not enough space') : r.error ? translate('Download failed')
             : r.pct > 0 ? message('Downloading {percent} %', { percent: r.pct }) : translate('Downloading...'));
         // Continue watching and On this car: what plays signed out, offline (cap download for the second)
+        const onCar = () => model.library.filter((r) => !r.server);   // (an upload still on the server is not on the car)
         const offlineSecs = () => (model.resume.length ? [{ title: translate('Continue watching'), items: model.resume }] : [])
-            .concat(model.library.length ? [{ title: translate('On this car'), items: model.library.slice(0, SHELF_MAX) }] : []);
+            .concat(onCar().length ? [{ title: translate('On this car'), items: onCar().slice(0, SHELF_MAX) }] : []);
+        // gigabytes as the car's settings say them: one decimal under 100 ("23,4 ГБ")
+        const gb = (mb) => { const g = mb / 1024; return (g < 100 ? (Math.round(g * 10) / 10).toFixed(1).replace('.', ',') : String(Math.round(g))) + ' ГБ'; };
+        // Library (0.7.9): with cap upload two tabs, From YouTube (the downloads, Continue watching) and From computer
+        // (videos sent through the phone page's Downloads), the car's free space at the right of them
         PAGES.library = (cv) => {
             if (!model.connected) return say(cv, OFF, OFF2);
-            const n = model.downloaded().length, secs = (model.library.length ? [{ title: translate('On this car'), sub: count(n, '{count} video', '{count} videos'), items: model.library, grid: true }] : [])
+            const up = model.can('upload'), d = model.disk;
+            let top = TOP;
+            if (up || d) {
+                const ty = TOP + 4;
+                if (up) [['yt', 'С YouTube'], ['pc', 'С компьютера']].forEach(([tab, label], i) => {
+                    const x = X0 + i * 252, key = 'lib:' + tab, on = tab === libTab;
+                    cv.roundRect(x, ty, 236, 54, 12, on ? '#493344' : C.ph);
+                    if (focusKey === key) cv.strokeRoundRect(x, ty, 236, 54, 12, 3, '#ffffff');
+                    cv.text(label, x + 118, ty + 35, 23, '#ffffff', { literal: true, font: 'bold', align: 'center' });
+                    if (cv.own) cv.target(x, ty, 236, 54, () => { if (libTab !== tab) { libTab = tab; vs('library').sy = 0; dirty = true; } }, key, 12);
+                });
+                if (d && d.free !== null) {   // the space: a line and a bar (green, amber under 8 GB, red under 4: downloads stop there)
+                    const right = W - 45, bw = 300, txt = d.total ? 'Свободно ' + gb(d.free) + ' из ' + gb(d.total) : 'Свободно ' + gb(d.free);
+                    cv.text(txt, right, ty + 24, 22, C.text, Object.assign({}, LIT, { align: 'right' }));
+                    if (d.total) {
+                        const used = Math.max(0, Math.min(1, 1 - d.free / d.total)), col = d.free < 4096 ? '#ff6b6b' : d.free < 8192 ? C.amber : '#5ccf8a';
+                        cv.roundRect(right - bw, ty + 38, bw, 10, 5, '#3a3a3a');
+                        cv.roundRect(right - bw, ty + 38, Math.max(10, Math.round(bw * used)), 10, 5, col);
+                    }
+                }
+                top = TOP + 78;
+            }
+            if (up && libTab === 'pc') {
+                const local = model.library.filter((r) => r.local);
+                if (!local.length) {
+                    cv.text('С компьютера пока ничего нет', MID, 300, 32, '#ffffff', { literal: true, align: 'center' });
+                    cv.text('На компьютере откройте crmka.ecom-course.online/tools/mgu-youtube → Загрузки → С компьютера', MID, 346, 22, C.dim, { literal: true, align: 'center' });
+                    cv.text('Файл подготовит сервер, а машина скачает его сама, когда будет в сети и не будет ничего играть', MID, 382, 22, C.dim, { literal: true, align: 'center' });
+                    return undefined;
+                }
+                const n = local.filter((r) => r.ready).length;
+                return drawPage(cv, [{ title: 'С компьютера', sub: n + ' из ' + local.length + ' в машине', items: local, grid: true }], top);
+            }
+            const yt = (up ? model.library.filter((r) => !r.local) : onCar()), n = yt.filter((r) => r.ready).length;
+            const secs = (yt.length ? [{ title: up ? 'С YouTube' : translate('On this car'), sub: count(n, '{count} video', '{count} videos'), items: yt, grid: true }] : [])
                 .concat(model.resume.length ? [{ title: translate('Continue watching'), items: model.resume }] : []);
-            if (!secs.length) return say(cv, translate('Nothing on this car yet'), translate('Download a video in the player to watch it with no internet'));
-            drawPage(cv, secs);
+            if (!secs.length) {
+                if (top === TOP) return say(cv, translate('Nothing on this car yet'), translate('Download a video in the player to watch it with no internet'));
+                cv.text(translate('Nothing on this car yet'), MID, 300, 32, '#ffffff', { literal: true, align: 'center' });
+                cv.text(translate('Download a video in the player to watch it with no internet'), MID, 346, 22, C.dim, { literal: true, align: 'center' });
+                return undefined;
+            }
+            return drawPage(cv, secs, top);
         };
         PAGES.english = (cv) => {
             const width = W - X0 - 45, y = TOP + 40, bottom = H + (cv.own ? cv.extra : 0) - 66;

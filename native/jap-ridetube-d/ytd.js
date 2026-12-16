@@ -20,6 +20,12 @@ const readFileAsync = require('util').promisify(fs.readFile);
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const isVid = (id) => typeof id === 'string' && ID_RE.test(id);   // (String(['x...']) would pass ID_RE, then break path.join)
+// an upload's id (0.5.21, cap upload: a computer's video sent through the owner's server): 10 letters or digits and "_".
+// It passes ID_RE, so it lives in cache/ and saved/ as a download does, but it is never a YouTube id (those carry 64
+// bits: the last of their 11 characters is one of AEIMQUYcgkosw048), so nothing here ever asks YouTube about it
+const LOCAL_RE = /^[A-Za-z0-9]{10}_$/;
+const isLocal = (id) => typeof id === 'string' && LOCAL_RE.test(id);
+const UPLOAD_FILES = ['meta.json', 'thumb.rgba', 'index.bin', 'audio.m4a', 'video.h264'];   // the order they come in (the video last)
 const SOURCE_ID = 1046, SINK_ID = 1024;
 const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 // a video's folder: BMW's media engine (its own uid, no capabilities) opens audio.m4a in it, so it must be able to
@@ -27,13 +33,13 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.5.20';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.5.21';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-15';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay: the only place reports go. A URL with a query is posted to as it is (the owner's server, which
 // keeps them for its logs.php), else <url>/v1/report (the relay's protocol). MGU_YT_REPORT_URL or opts.reportUrl override it
@@ -65,6 +71,8 @@ function defaults() {
         bridgeUrl: env.MGU_YT_BRIDGE_URL || null,
         bridgeRequest: null,
         bridgeCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--bridge'],
+        pullCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--pull'],   // an upload's files (0.5.21)
+        pullPiece: 16 << 20, // one Range request of an upload (the server answers at most 16 MiB)
         ytRequest: null,     // null: each request in a child as the fetch uid (fetchRequest)
         // the fetch uid's pick (pickFetchUid) and the helper it runs
         stateDir: env.MGU_YT_STATE || '/var/opt/jap-ridetube-d/state',
@@ -105,6 +113,7 @@ function defaults() {
         minFreeMb: 4096,
         dlStopFreeMb: 1024,  // a download under way stops below this much free (it starts again from scratch with minFreeMb)     // a download starts only with this much free where the cache is (/var/opt, shared with the Store)
         freeMb: null,        // (tests) dir -> MB free; null: df
+        totalMb: null,       // (tests) dir -> MB of the whole file system; null: df
         heldStopMs: 3000,    // paused but the player plays on: STOP again at most this often, then release the audio
         micHoldMs: 150000,   // Majordome's mic hold not released this long (it crashed): released by itself
         dlNetWaitMs: 60000,  // a download failing for the network (not counted): the queue waits this long
@@ -191,6 +200,14 @@ function freeMb(dir) {
         const kb = Number(l[l.length - 3]);
         return kb >= 0 ? Math.floor(kb / 1024) : null;
     } catch (e) { return null; }
+}
+// {free, total} MB of dir's file system (df -Pk: size, used, available, capacity, mount), nulls when it cannot be read
+function diskMb(dir) {
+    try {
+        const l = cp.execFileSync('df', ['-Pk', dir], { encoding: 'utf8', timeout: 3000 }).trim().split('\n').pop().trim().split(/\s+/);
+        const free = Number(l[l.length - 3]), total = Number(l[l.length - 5]);
+        return { free: free >= 0 ? Math.floor(free / 1024) : null, total: total > 0 ? Math.floor(total / 1024) : null };
+    } catch (e) { return { free: null, total: null }; }
 }
 // a file in a folder the fetch uid owns, read by root: no symlink (last component), only a regular file (a FIFO would
 // block root, a device feed it forever), ok(size) true; read from that fd. null on anything else (treated as missing)
@@ -1474,7 +1491,7 @@ function Daemon(o) {
         log: (l) => this.log(l), version: VERSION, stateDir: this.opts.stateDir, url: this.opts.bridgeUrl || B.BRIDGE_URL,
         request: (m, u, h, b, t) => (this.opts.bridgeRequest ? this.opts.bridgeRequest(m, u, h, b, t) : this.bridgeRequest(m, u, h, b, t)),
         data: (c, emit) => this.bridgeData(c, emit), action: (c) => this.bridgeAction(c),
-        emitApp: (o) => this.emit(o), appOn: () => !!this.client
+        emitApp: (o) => this.emit(o), appOn: () => !!this.client, uploads: (list) => this.uploadsSeen(list)
     });
 }
 // the fetch uid (picked on first need; none: an error naming why, never a crash)
@@ -1771,7 +1788,7 @@ Daemon.prototype.freshInfo = function (id) {
     try { return Date.now() - fs.statSync(this.infoFile(id)).mtime.getTime() < this.opts.infoMaxMs; } catch (e) { return false; }
 };
 Daemon.prototype.prefetch = function (id) {
-    if (!ID_RE.test(String(id)) || !this.opts.spare) return undefined;
+    if (!ID_RE.test(String(id)) || !this.opts.spare || isLocal(id)) return undefined;
     if (this.extracting) { if (this.extracting.id !== id) this.nextPrefetch = id; return undefined; }
     if (isPlayable(path.join(this.opts.cacheDir, id)) || this.preparing === id || this.freshInfo(id)) return undefined;
     this.spawnExtract(id, 'prefetch');
@@ -2168,6 +2185,7 @@ Daemon.prototype.health = function () { return require('./health.js').run(this, 
 const RELATED_KEEP = 600000;
 Daemon.prototype.related = async function (id) {
     if (!ID_RE.test(String(id))) return this.emit({ ev: 'related', id: String(id), error: 'bad id' });
+    if (isLocal(id)) return this.emit({ ev: 'related', id: id, items: [] });   // an upload: nothing comes after it
     const key = id + '/' + (this.hl || '') + '/' + (this.gl || ''), g = this.account.gen;
     const c = this.relatedKept || (this.relatedKept = {}), k = c[key];
     if (k && k.g === g && Date.now() - k.t < RELATED_KEEP) return this.emit({ ev: 'related', id: id, items: k.items });
@@ -2305,6 +2323,7 @@ Daemon.prototype.commentsKey = function (id, sort) { return id + '/' + (this.hl 
 Daemon.prototype.comments = async function (id, sort) {
     sort = commentsSort(sort);
     if (!ID_RE.test(String(id))) return this.emit({ ev: 'comments', id: String(id), error: 'bad id' });
+    if (isLocal(id)) return this.emit({ ev: 'comments', id: id, sort: sort, items: [], count: 0 });
     const key = this.commentsKey(id, sort), c = this.commentsKept || (this.commentsKept = {});
     let k = kept(c, key, RELATED_KEEP);
     if (!k) {
@@ -2513,6 +2532,7 @@ function askMoments(j) {
 // user's Gemini key; kept with the summary (1 h), one ask per video at a time. Only counts are logged
 Daemon.prototype.moments = async function (id) {
     if (!ID_RE.test(String(id))) return this.emit({ ev: 'moments', id: String(id), error: 'bad id' });
+    if (isLocal(id)) return this.emit({ ev: 'moments', id: id, items: [] });
     const key = id + '/' + (this.hl || '') + '/' + (this.gl || ''), c = this.summaryKept || (this.summaryKept = {});
     const k = kept(c, key, SUMMARY_KEEP);
     if (k && k.moments) return this.emit({ ev: 'moments', id: id, items: k.moments });
@@ -2822,6 +2842,7 @@ Daemon.prototype.learnTracks = async function (id) {
     return [tracks[0], tracks[1], src];
 };
 Daemon.prototype.captionTracks = async function (id) {
+    if (isLocal(id)) return [[], [], null];   // an upload: no subtitles (learn says no_en)
     if (!this.learnCache || this.learnCache.id !== id) this.learnCache = { id, tracks: this.learnTracks(id) };
     const cache = this.learnCache;
     try { return await cache.tracks; }
@@ -2998,6 +3019,7 @@ Daemon.prototype.geminiSummary = async function (id, lang, gk) {
 // `summary`: YouTube's Ask on the account first (free, what its TV app shows); the Gemini key where that is not there
 Daemon.prototype.summary = async function (id) {
     if (!ID_RE.test(String(id))) return this.emit({ ev: 'summary', id: String(id), error: 'bad id' });
+    if (isLocal(id)) return this.emit({ ev: 'summary', id: id, error: 'noask' });   // (no YouTube video to sum up)
     const lang = LANG_NAMES[this.hl] || 'English', key = id + '/' + (this.hl || '') + '/' + (this.gl || ''), c = this.summaryKept || (this.summaryKept = {});
     const k = kept(c, key, SUMMARY_KEEP);
     if (k) return this.emit(k.error ? { ev: 'summary', id: id, error: k.error } : { ev: 'summary', id: id, text: k.text, from: k.from });
@@ -3079,6 +3101,7 @@ function askBlocks(j) {
 }
 Daemon.prototype.ask = async function (id) {
     if (!ID_RE.test(String(id))) return this.emit({ ev: 'ask', id: String(id), error: 'bad id' });
+    if (isLocal(id)) return this.emit({ ev: 'ask', id: id, error: 'noask' });
     let tok;
     try { tok = await this.account.token(false); } catch (e) { return this.emit({ ev: 'ask', id: id, error: e.signedOut ? 'signin' : 'offline' }); }
     try {
@@ -3180,6 +3203,7 @@ Daemon.prototype.prune = function () {
     if (this.preparing) protect.push(this.preparing);
     if (this.dl) protect.push(this.dl.id);
     if (this.dlStopping) protect.push(this.dlStopping.id);   // stopped, its fetcher not gone yet: still writing there
+    [this.pull, this.pullStopping].forEach((p) => { if (p) protect.push(p.id); });   // an upload coming in
     const saved = savedIds(this.opts.cacheDir);
     if (!saved) { this.log('lru: the downloads cannot be read, nothing removed'); return []; }
     this.pruneRam(protect);
@@ -3209,21 +3233,49 @@ Daemon.prototype.saved = function () {
     return (savedIds(this.opts.cacheDir) || []).map((id) => Object.assign({}, this.savedMeta(id), { id: id })).sort((a, b) => (b.at || 0) - (a.at || 0));
 };
 Daemon.prototype.libraryItems = function () {
-    return this.saved().map((m) => {
+    const items = this.saved().map((m) => {
         // (the one downloading: not ready until its fetcher is gone, which names it from its meta.json)
-        const busy = this.dl || this.dlStopping, ready = !(busy && busy.id === m.id) && isReady(path.join(this.opts.cacheDir, m.id));
+        const busy = [this.dl, this.dlStopping, this.pull, this.pullStopping].some((x) => x && x.id === m.id);
+        const ready = !busy && isReady(path.join(this.opts.cacheDir, m.id));
         const o = { id: m.id, title: String(m.title || m.id), channel: String(m.channel || ''), duration_s: m.duration_s > 0 ? m.duration_s : null, ready: ready };
         if (m.auto) o.auto = true;
+        if (m.local) {   // an upload (0.5.21): from the server
+            o.local = true;
+            if (!ready && m.failed) o.error = 'download failed';
+            else if (!ready && this.pull && this.pull.id === m.id) o.pct = this.pull.pct;
+            else if (!ready && this.upFull) o.error = 'not enough space';
+            return o;
+        }
         if (!ready && m.failed) o.error = 'download failed';
         else if (!ready && this.dl && this.dl.id === m.id) o.pct = this.dl.pct;
         else if (!ready && this.dlFull) o.error = 'not enough space';
         return o;
     });
+    // uploads not ready on the server yet (still uploading, or being converted): shown first, with the server's stage
+    const ups = this.ups || {};
+    return Object.keys(ups).filter((id) => ups[id].state !== 'ready' && !items.some((x) => x.id === id))
+        .sort((a, b) => ups[b].at - ups[a].at).map((id) => {
+            const u = ups[id], o = { id: id, title: u.title, channel: '', duration_s: null, ready: false, local: true, server: u.state };
+            if (u.pct !== undefined) o.pct = u.pct;
+            if (u.state === 'failed') o.error = 'conversion failed';
+            return o;
+        }).concat(items);
 };
+// the cache's file system: {free, total} MB (df at most every 10 s: the library goes out at each 5 % of a download)
+Daemon.prototype.disk = function () {
+    const now = Date.now();
+    if (!this.diskKept || now - this.diskAt >= 10000) {
+        const dir = this.opts.cacheDir;
+        this.diskKept = this.opts.freeMb ? { free: this.opts.freeMb(dir), total: this.opts.totalMb ? this.opts.totalMb(dir) : null } : diskMb(dir);
+        this.diskAt = now;
+    }
+    return this.diskKept;
+};
+// library{items, free_mb, total_mb}: the space where the downloads go too (0.5.21; null when df cannot tell)
 Daemon.prototype.sendLibrary = function () {
-    const items = this.libraryItems();
+    const items = this.libraryItems(), d = this.disk();
     this.libSig = JSON.stringify(items);
-    return this.emit({ ev: 'library', items: items });
+    return this.emit({ ev: 'library', items: items, free_mb: d.free, total_mb: d.total });
 };
 // the tick: the auto-downloads, the queue, and the library again when it changed (a play's own fetch completing one)
 Daemon.prototype.downloadTick = function () {
@@ -3237,12 +3289,33 @@ Daemon.prototype.downloadTick = function () {
             this.stopDownload();   // (its close handler removes the cut files and says not enough space)
         }
     }
+    if (this.pull) {   // an upload coming in: the same floor (its pieces stay, it goes on later)
+        const free = this.opts.freeMb ? this.opts.freeMb(this.opts.cacheDir) : freeMb(this.opts.cacheDir);
+        if (free !== null && free < this.opts.dlStopFreeMb) {
+            this.log('upload ' + this.pull.id + ': ' + free + ' MB free, under ' + this.opts.dlStopFreeMb + ' - stopped');
+            this.upFull = true;
+            this.upFullAt = Date.now();
+            this.stopPull();
+        }
+    }
     this.autoTick().catch((e) => { this.autoBusy = false; this.log('auto-download: ' + e.message); });
     this.pumpDownload();
     if (this.client && JSON.stringify(this.libraryItems()) !== this.libSig) this.sendLibrary();
 };
 Daemon.prototype.download = function (id, meta, quality) {
     if (!isVid(id)) return this.emit({ ev: 'error', msg: 'bad id' });
+    if (isLocal(id)) {   // an upload: nothing on YouTube; one that failed is tried again (the player's button)
+        const m = this.savedMeta(id);
+        if (m && m.local && m.failed) {
+            delete m.failed;
+            try { this.writeSaved(id, m); } catch (e) { this.log('upload ' + id + ': ' + e.message); }
+            (this.upFails || (this.upFails = {}))[id] = 0;
+            this.log('upload ' + id + ': asked again');
+        }
+        this.sendLibrary();
+        this.pumpDownload();
+        return undefined;
+    }
     const m = meta && typeof meta === 'object' ? meta : {}, was = this.savedMeta(id) || {}, f = readMeta(path.join(this.opts.cacheDir, id), id);
     const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
     try {   // asked by hand: no longer an auto one, nor a failed one
@@ -3265,6 +3338,12 @@ Daemon.prototype.remove = async function (id) {
     try { fs.unlinkSync(path.join(this.opts.cacheDir, 'thumbs', id + '.rgba')); } catch (e) { /* none */ }
     this.log('download removed: ' + id);
     if (this.dl && this.dl.id === id) await this.stopDownload();
+    if (isLocal(id)) {   // an upload: the server's copy goes too (still there while it was coming in, or converting)
+        (this.upDropped || (this.upDropped = {}))[id] = true;
+        if (this.ups) delete this.ups[id];
+        this.upAck(id, 'drop');
+        if (this.pull && this.pull.id === id) await this.stopPull();
+    }
     if (!(this.cur && this.cur.id === id) && this.preparing !== id && !this.isSaved(id)) {   // its files go (the one playing: once it stops)
         try { this.rmTree(path.join(this.opts.cacheDir, id)); } catch (e) { this.log('download ' + id + ': ' + e.message); }
     }
@@ -3275,15 +3354,15 @@ Daemon.prototype.remove = async function (id) {
 };
 // the oldest asked download not on the car yet, when nothing plays or starts and there is room
 Daemon.prototype.pumpDownload = function () {
-    if (this.closed || this.dl || this.dlStopping || this.fetcher || this.preparing || this.restart || ['preparing', 'playing', 'paused'].indexOf(this.state) >= 0) return undefined;
+    if (this.closed || this.dl || this.dlStopping || this.pull || this.pullStopping || this.fetcher || this.preparing || this.restart || ['preparing', 'playing', 'paused'].indexOf(this.state) >= 0) return undefined;
     // (dlStopping: its close handler pumps once the fetcher is gone, never an rm -rf under it)
     // offline (no lease) none starts: every one would fail for the network; after a network failure, a minute's wait
     const lease = readJson(this.opts.leaseFile);
     if (!lease || Date.now() < (this.dlNetAt || 0)) return undefined;
     const wifi = /^wlan/.test(String(lease.interface));   // the auto ones on Wi-Fi only, as autoTick picks them
     const fails = this.dlFails || (this.dlFails = {}), cache = this.opts.cacheDir;
-    const next = this.saved().reverse().find((m) => !m.failed && (wifi || !m.auto) && (fails[m.id] || 0) < this.opts.dlTries && !isReady(path.join(cache, m.id)));
-    if (!next) { this.dlFull = false; return undefined; }
+    const next = this.saved().reverse().find((m) => !m.local && !m.failed && (wifi || !m.auto) && (fails[m.id] || 0) < this.opts.dlTries && !isReady(path.join(cache, m.id)));
+    if (!next) { this.dlFull = false; return this.pumpUpload(); }   // (the YouTube ones first, then the uploads)
     const id = next.id, dir = path.join(cache, id);
     const failed = (e) => {
         fails[id] = (fails[id] || 0) + 1;
@@ -3369,6 +3448,176 @@ Daemon.prototype.stopDownload = function () {
         d.child.on('exit', gone);
         if (d.child.exitCode !== null || d.child.signalCode !== null) gone();
         try { d.child.kill('SIGTERM'); } catch (e) { /* gone */ }
+    });
+};
+// ---- uploads (0.5.21, cap upload): a video file sent from a computer through the owner's server (the phone page's
+// Downloads). The server converts it to what a download leaves in a video's folder (its conv/worker.py: ffmpeg and
+// ytfetch.py's own demuxer) and lists its uploads in car_poll's answer: uploads [{id, title, state: uploading | queued |
+// converting | ready | failed, pct?, dur_s?, files?: [[name, bytes]], at}]. A ready one gets a saved/<id> marker
+// {title, duration_s, local: true, size, at} and is pulled into cache/<id>/ by `ytd.js --pull` as the fetch uid (Range
+// pieces; a cut pull goes on where it stopped), one at a time and as a download: after the YouTube ones, never while a
+// play starts, plays or is paused, only with its size free besides minFreeMb. Once every file is here the server is told
+// (car_up done) and drops its copy; removed here, it is told too (drop). It plays as a download does, offline, and
+// nothing is asked of YouTube about it (related, comments, subtitles, history, SponsorBlock: LOCAL_RE's ids).
+const UP_STATES = ['uploading', 'queued', 'converting', 'ready', 'failed'];
+Daemon.prototype.uploadsSeen = function (list) {
+    const seen = {}, str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+    (Array.isArray(list) ? list : []).slice(0, 50).forEach((u) => {
+        if (!u || typeof u !== 'object' || !isLocal(u.id) || (this.upDropped && this.upDropped[u.id])) return;
+        const o = { title: str(u.title, 300) || u.id, state: UP_STATES.indexOf(u.state) >= 0 ? u.state : 'queued', at: Number(u.at) > 0 ? Number(u.at) : 0 };
+        if (Number.isFinite(u.pct)) o.pct = Math.max(0, Math.min(100, Math.round(u.pct)));
+        if (o.state === 'ready') {
+            const files = UPLOAD_FILES.map((n) => (Array.isArray(u.files) ? u.files : []).find((f) => Array.isArray(f) && f[0] === n))
+                .filter((f) => f && Number.isSafeInteger(f[1]) && f[1] >= 0);
+            if (!MEDIA_FILES.every((n) => files.some((f) => f[0] === n))) return;   // not whole: as if it were not there
+            o.files = files.map((f) => [f[0], f[1]]);
+            o.size = o.files.reduce((a, f) => a + f[1], 0);
+            o.dur_s = Number(u.dur_s) > 0 ? Math.round(Number(u.dur_s)) : null;
+        }
+        seen[u.id] = o;
+    });
+    // removed here while the drop did not reach the server: said again, never brought back
+    (Array.isArray(list) ? list : []).forEach((u) => { if (u && this.upDropped && this.upDropped[u.id]) this.upAck(u.id, 'drop'); });
+    let changed = JSON.stringify(seen) !== JSON.stringify(this.ups || {});
+    this.ups = seen;
+    Object.keys(seen).forEach((id) => {
+        const u = seen[id];
+        if (u.state !== 'ready') return;
+        const m = this.savedMeta(id);
+        if (m && m.local) {   // here already: once whole, the server is told (again, when its answer was lost)
+            if (!(this.pull && this.pull.id === id) && isReady(path.join(this.opts.cacheDir, id))) this.upAck(id, 'done');
+            return;
+        }
+        if (this.isSaved(id)) return;   // a marker that cannot be read: left alone
+        try {
+            this.writeSaved(id, { title: u.title, channel: '', duration_s: u.dur_s, local: true, size: u.size, at: u.at || Date.now() });
+            changed = true;
+            this.log('upload ' + id + ': on the server, ' + Math.ceil(u.size / 1048576) + ' MB');
+        } catch (e) { this.log('upload ' + id + ': ' + e.message); }
+    });
+    // marked here, not whole here, and the server no longer has it (cancelled there, or kept past its 14 days): it goes
+    this.saved().filter((m) => m.local && !seen[m.id] && !isReady(path.join(this.opts.cacheDir, m.id))).forEach((m) => {
+        this.log('upload ' + m.id + ': no longer on the server');
+        this.dropLocal(m.id).catch((e) => this.log('upload ' + m.id + ': ' + e.message));
+        changed = true;
+    });
+    if (changed) this.sendLibrary();
+    this.pumpDownload();
+};
+// the server told: done (it is all here) or drop (removed here): its copy goes. Through the bridge child, one at a time
+// per upload; a lost answer is said again at the next list that still has it
+Daemon.prototype.upAck = function (id, how) {
+    const busy = this.upAcking || (this.upAcking = {}), b = this.bridge;
+    if (busy[id] || !b) return;
+    busy[id] = true;
+    Promise.resolve().then(() => b.h.request('POST', b.url + '?a=car_up', b.headers(), how === 'drop' ? { id: id, drop: true } : { id: id, done: true }, 15000))
+        .then((r) => {
+            if (r.status !== 200) throw new Error('HTTP ' + r.status);
+            this.log('upload ' + id + ': the server dropped its copy (' + how + ')');
+        }).catch((e) => this.log('upload ' + id + ': ' + how + ': ' + String(e.message).slice(0, 80)))
+        .then(() => { delete busy[id]; });
+};
+// an upload's marker and files gone (the pull stopped first; the one playing keeps its files until it stops)
+Daemon.prototype.dropLocal = async function (id) {
+    try { fs.unlinkSync(this.savedFile(id)); } catch (e) { /* gone */ }
+    if (this.pull && this.pull.id === id) await this.stopPull();
+    if (!(this.cur && this.cur.id === id) && this.preparing !== id && !this.isSaved(id)) this.rmTree(path.join(this.opts.cacheDir, id));
+    this.sendLibrary();
+};
+// bytes of an upload already here: whole files, and what the .part of a cut one holds
+function upHave(dir, files) {
+    const size = (f) => { try { return fs.lstatSync(f).size; } catch (e) { return 0; } };
+    return files.reduce((a, f) => a + Math.min(f[1], size(path.join(dir, f[0])) === f[1] ? f[1] : size(path.join(dir, f[0] + '.part'))), 0);
+}
+// the oldest upload the server has ready and the car not yet (pumpDownload calls it once no YouTube one waits)
+Daemon.prototype.pumpUpload = function () {
+    if (this.closed || this.dl || this.dlStopping || this.pull || this.pullStopping || this.fetcher || this.preparing || this.restart || ['preparing', 'playing', 'paused'].indexOf(this.state) >= 0) return undefined;
+    if (!this.bridge || !this.bridge.online || Date.now() < (this.upNetAt || 0)) return undefined;
+    const ups = this.ups || {}, fails = this.upFails || (this.upFails = {}), cache = this.opts.cacheDir;
+    const next = this.saved().reverse().find((m) => m.local && !m.failed && ups[m.id] && ups[m.id].state === 'ready'
+        && (fails[m.id] || 0) < this.opts.dlTries && !isReady(path.join(cache, m.id)));
+    if (!next) { this.upFull = false; return undefined; }
+    const id = next.id, u = ups[id], dir = path.join(cache, id);
+    if (this.upFull && Date.now() - this.upFullAt < 60000) return undefined;   // (df once a minute while full)
+    const need = Math.ceil((u.size - upHave(dir, u.files)) / 1048576), free = this.opts.freeMb ? this.opts.freeMb(cache) : freeMb(cache);
+    if (!(free >= this.opts.minFreeMb + need)) {   // unreadable: no start either
+        this.upFullAt = Date.now();
+        if (!this.upFull) { this.upFull = true; this.log('upload ' + id + ': ' + free + ' MB free, ' + need + ' MB more needed besides ' + this.opts.minFreeMb + ' - waiting'); this.sendLibrary(); }
+        return undefined;
+    }
+    this.upFull = false;
+    const failed = (why) => {
+        fails[id] = (fails[id] || 0) + 1;
+        this.log('upload ' + id + ': ' + why + ' (' + fails[id] + '/' + this.opts.dlTries + ')');
+        if (fails[id] >= this.opts.dlTries) { try { this.writeSaved(id, Object.assign(this.savedMeta(id) || {}, { failed: true })); } catch (e) { this.log('upload ' + id + ': ' + e.message); } }
+    };
+    let child;
+    try {
+        // the folder kept as it is (root's lstat: a real folder, else it goes): the pull goes on from its .part files
+        let st = null;
+        try { st = fs.lstatSync(dir); } catch (e) { /* not yet */ }
+        if (st && !st.isDirectory()) { this.rmTree(dir); st = null; }
+        if (!st) fs.mkdirSync(dir, VIDEO_DIR_MODE);
+        fs.chmodSync(dir, VIDEO_DIR_MODE);
+        this.chownFetch(dir);
+        child = this.spawnFetchUid(this.opts.pullCmd, [], true);
+    } catch (e) {
+        failed(e.message);
+        return this.sendLibrary();
+    }
+    const p = this.pull = { id: id, child: child, pct: 0, stopped: false };
+    this.log('upload ' + id + ': coming in (' + need + ' MB)');
+    let err = null, gone = false, net = false, sentPct = 0;
+    child.stdin.on('error', () => { /* it died: close says */ });
+    // the car's key on stdin, never in argv (ps shows that)
+    child.stdin.end(JSON.stringify({ url: this.bridge.url, key: this.bridge.load().key, ua: 'jap-ridetube-d/' + VERSION, id: id, dir: dir,
+        files: u.files, piece: this.opts.pullPiece }) + '\n');
+    readline.createInterface({ input: child.stdout }).on('line', (l) => this.guard(() => {
+        let e;
+        try { e = JSON.parse(l); } catch (x) { return; }
+        if (e.ev === 'error') { err = String(e.msg).slice(0, 200); gone = e.gone === true; net = e.net === true; }
+        else if (e.ev === 'pct' && Number(e.pct) >= 0 && this.pull === p) {
+            p.pct = Math.min(99, Math.round(Number(e.pct)));
+            if (p.pct - sentPct >= 5) { sentPct = p.pct; this.sendLibrary(); }
+        }
+    }));
+    readline.createInterface({ input: child.stderr }).on('line', (l) => this.log('pull: ' + String(l).slice(0, 200)));
+    child.on('error', (e) => { err = err || e.message; });
+    child.on('close', (code, sig) => this.guard(() => {
+        if (this.pull === p) this.pull = null;
+        if (isReady(dir) && this.isSaved(id)) {
+            this.log('upload ' + id + ': on the car');
+            fails[id] = 0;
+            this.upAck(id, 'done');
+        } else if (p.stopped) {
+            /* a play, a remove or the space: it goes on later from its pieces */
+        } else if (gone) {
+            this.log('upload ' + id + ': the server no longer has it');
+            this.dropLocal(id).catch((e) => this.log('upload ' + id + ': ' + e.message));
+        } else if (net) {   // the link, not the file: not counted
+            this.upNetAt = Date.now() + this.opts.dlNetWaitMs;
+            this.log('upload ' + id + ': ' + err + ' - the network, again in ' + Math.round(this.opts.dlNetWaitMs / 1000) + ' s');
+        } else failed(err || (sig ? 'killed ' + sig : 'exit ' + code));
+        this.sendLibrary();
+        this.pumpDownload();
+    }));
+    this.sendLibrary();
+    return undefined;
+};
+// a play starts, the upload was removed or the space ran out: the puller goes (SIGTERM, SIGKILL after 3 s), its pieces stay
+Daemon.prototype.stopPull = function () {
+    const p = this.pull;
+    if (!p) return Promise.resolve();
+    this.pull = null;
+    p.stopped = true;
+    this.pullStopping = p;
+    this.log('upload ' + p.id + ': paused');
+    return new Promise((resolve) => {
+        const gone = () => { clearTimeout(t); if (this.pullStopping === p) this.pullStopping = null; resolve(); };
+        const t = setTimeout(() => { try { p.child.kill('SIGKILL'); } catch (e) { /* gone */ } }, 3000);
+        p.child.on('exit', gone);
+        if (p.child.exitCode !== null || p.child.signalCode !== null) gone();
+        try { p.child.kill('SIGTERM'); } catch (e) { /* gone */ }
     });
 };
 // ---- auto-downloads (the app's setting `auto_download` {max}, kept in state/autodl.json; absent: off): the max newest
@@ -3654,6 +3903,7 @@ Daemon.prototype.thumbData = async function (id) {
     const read = (f) => readFetchFile(f, (n) => !!THUMB_SIZES[n]);   // the video folder's is the fetch uid's
     let data = read(path.join(this.opts.cacheDir, id, 'thumb.rgba')) || read(tf);
     if (data) return data;
+    if (isLocal(id)) throw new Error('an upload\'s picture comes with its files');   // (none on YouTube)
     // at most 3 helpers at once: each is a Node 22 process, and a page asks for 20 thumbs
     const i = this.thumbN++ % this.thumbQ.length;
     const p = this.thumbQ[i].then(() => this.thumbFetch([id], 230400));
@@ -3703,9 +3953,9 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     const own = restore || { ms: 0, paused: false, height: qualityHeight(quality, readJson(this.opts.leaseFile)) };
     this.restart = own;
     // no YouTube position on the tile (Continue watching): ask the account's History, 2.5 s at most, meanwhile the stop
-    const ask = !restore && this.opts.resume && !(Number(at) > 10000) && this.account.load()
+    const ask = !restore && this.opts.resume && !(Number(at) > 10000) && !isLocal(id) && this.account.load()
         ? withTimeout(this.account.resumeAt(id), 2500, 'history').catch((e) => { this.log('resume: ' + e.message); return 0; }) : null;
-    await Promise.all([this.stop(null), this.stopDownload(), practiceReleased]);   // playing always wins
+    await Promise.all([this.stop(null), this.stopDownload(), this.stopPull(), practiceReleased]);   // playing always wins
     if (this.restart !== own) return undefined;   // stopped, or replaced, while the one before stopped
     if (ask) at = await ask;
     if (this.restart !== own) return undefined;
@@ -3736,6 +3986,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     this.settle = null;
     this.fullReady = true;
     let headMs = null;
+    if (!isPlayable(dir) && isLocal(id)) return this.failPlayback('upload: not on the car yet');   // (nothing to fetch it from)
     if (!isPlayable(dir)) {
         this.fullReady = false;
         this.setState('preparing');
@@ -3769,8 +4020,10 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     }
     try { const now = new Date(); fs.utimesSync(dir, now, now); } catch (e) { /* LRU recency only */ }
     this.sendExtras();
-    this.loadSegments(this.cur).catch((e) => this.log('sponsorblock: ' + e));
-    this.trackStart(this.cur).catch((e) => this.log('history: ' + e));
+    if (!isLocal(id)) {   // an upload: no SponsorBlock, nothing in the account's history
+        this.loadSegments(this.cur).catch((e) => this.log('sponsorblock: ' + e));
+        this.trackStart(this.cur).catch((e) => this.log('history: ' + e));
+    }
     this.prune();
     this.deaths = 0;
     this.paused = false;
@@ -4699,13 +4952,13 @@ Daemon.prototype.close = async function () {
     this.bridge.close();
     if (this.bridgeChild) { try { this.bridgeChild.child.kill('SIGKILL'); } catch (e) { /* gone */ } this.bridgeChild = null; }
     const rc = this.rc.close();   // the phone remote off and its rule removed, alongside the audio release (4 s exit)
-    await Promise.all([this.stop(null), this.stopDownload(), practiceReleased]);
+    await Promise.all([this.stop(null), this.stopDownload(), this.stopPull(), practiceReleased]);
     await rc;
     if (this.client) this.client.destroy();
     if (this.server) this.server.close();
 };
 
-module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady };
+module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady, isLocal: isLocal, pullUpload: pullUpload };
 
 // the head unit's date (YYYY-MM-DD) when its clock is provably wrong (before BUILT), else null. A clock ahead of real
 // time cannot be proven wrong: it gets nothing
@@ -4724,6 +4977,89 @@ function uplinkLookup(leaseFile) {
     };
 }
 
+// ---- the upload puller (ytd.js --pull, as the fetch uid; 0.5.21): one job on stdin {url, key, ua, id, dir, files:
+// [[name, bytes]], piece}. Each file comes in Range pieces of the server's car_file into <dir>/<name>.part, which a cut
+// pull goes on from, and is renamed once whole: the video last, so the folder is no download (isReady) until it is
+// all here. Lines on stdout: {ev: 'pct', pct}, then {ev: 'done'} or {ev: 'error', msg, gone?: the server no longer has
+// it, net?: the link (tried 5 times a piece first)}.
+// GET url as ytRequest goes (the Store's proxy, the uplink's DNS), its body handed to onData only with status ok;
+// idleMs without a byte fails it. -> {status, n}
+function streamGet(url, headers, ok, idleMs, lookup, via, onData) {
+    return new Promise(function (resolve, reject) {
+        const u = require('url').parse(url);
+        const loop = u.protocol === 'http:' && /^(127\.0\.0\.1|localhost)$/.test(u.hostname);   // a test's server only
+        let done = false, timer = null, req = null, n = 0;
+        const fail = function (e) { if (!done) { done = true; clearTimeout(timer); if (req) req.abort(); reject(e); } };
+        const idle = function () { clearTimeout(timer); timer = setTimeout(function () { fail(new Error('timed out')); }, idleMs); };
+        const start = function (cc) {
+            if (done) return;
+            const o = { hostname: u.hostname, port: u.port, path: u.path, method: 'GET', headers: headers, lookup: lookup };
+            if (cc) Object.assign(o, { port: Number(u.port) || 443, defaultPort: 443, createConnection: cc });
+            req = (loop ? require('http') : https).request(o, function (res) {
+                idle();
+                res.on('data', function (c) {
+                    idle();
+                    if (res.statusCode !== ok) return;
+                    n += c.length;
+                    try { onData(c); } catch (e) { fail(e); }
+                });
+                res.on('end', function () { if (!done) { done = true; clearTimeout(timer); resolve({ status: res.statusCode, n: n }); } });
+                res.on('error', fail);
+                res.on('aborted', function () { fail(new Error('connection cut')); });   // (what is here so far stays: the next piece goes on from it)
+                res.on('close', function () { fail(new Error('connection cut')); });     // (after end: nothing)
+            });
+            req.on('error', fail);
+            req.end();
+        };
+        idle();
+        if (!via || loop) return start(null);
+        return proxy.connect(via, u.hostname, Number(u.port) || 443, { timeoutMs: idleMs, lookup: lookup }, function (e, sock) {
+            if (e) return fail(e);
+            if (done) return sock.destroy();
+            return start(function () { return require('tls').connect({ socket: sock, servername: u.hostname }); });
+        });
+    });
+}
+async function pullUpload(job, lookup, via, out) {
+    if (!job || !isLocal(job.id) || !path.isAbsolute(String(job.dir)) || !/^https?:\/\//.test(String(job.url)) || !Array.isArray(job.files)) throw new Error('bad job');
+    const files = job.files.filter((f) => Array.isArray(f) && UPLOAD_FILES.indexOf(f[0]) >= 0 && Number.isSafeInteger(f[1]) && f[1] >= 0);
+    const total = files.reduce((a, f) => a + f[1], 0), piece = Number(job.piece) >= 65536 ? Number(job.piece) : 16 << 20;
+    const size = (f) => { try { return fs.lstatSync(f).size; } catch (e) { return -1; } };
+    let have = upHave(job.dir, files), said = -1;
+    const tell = () => {
+        const pct = total ? Math.min(99, Math.floor(have * 100 / total)) : 99;
+        if (pct !== said) { said = pct; out({ ev: 'pct', pct: pct }); }
+    };
+    tell();
+    for (let i = 0; i < files.length; i++) {
+        const name = files[i][0], want = files[i][1], f = path.join(job.dir, name), part = f + '.part';
+        if (size(f) === want) continue;
+        if (size(part) > want) fs.unlinkSync(part);   // (not this file's: from scratch)
+        const fd = fs.openSync(part, 'a', 0o644);
+        try {
+            let tries = 0;
+            for (;;) {
+                const at = fs.fstatSync(fd).size;
+                if (at >= want) break;
+                const end = Math.min(want, at + piece) - 1;
+                let r = null, e = null;
+                try {
+                    r = await streamGet(job.url + '?a=car_file&id=' + job.id + '&f=' + name, { 'X-Car-Key': job.key, 'User-Agent': job.ua || 'jap-ridetube-d',
+                        Range: 'bytes=' + at + '-' + end }, 206, 30000, lookup, via, (c) => { fs.writeSync(fd, c); have += c.length; tell(); });
+                } catch (x) { e = x; }
+                if (r && r.status === 206 && r.n === end - at + 1) { tries = 0; continue; }
+                if (r && (r.status === 404 || r.status === 416)) throw Object.assign(new Error('the server has no ' + name + ' (' + r.status + ')'), { gone: true });
+                if (r && r.status !== 206 && r.status !== 403 && r.status < 500) throw new Error(name + ': HTTP ' + r.status);
+                if (++tries > 5) throw Object.assign(e || new Error(name + ': HTTP ' + (r ? r.status + ', ' + r.n + ' bytes' : '?')), { net: true });
+                await sleep([2000, 5000, 10000, 20000, 30000][tries - 1]);   // (403: the server lost the car for a moment)
+            }
+        } finally { fs.closeSync(fd); }
+        if (size(part) !== want) throw new Error(name + ': ' + size(part) + ' bytes, not ' + want);
+        fs.renameSync(part, f);
+    }
+    out({ ev: 'done' });
+}
+
 if (require.main === module && process.argv[2] === '--someip-gen') {
     someipGen(process.argv[3], process.argv[4], process.argv[5], JSON.parse(process.argv[6] || '[]'));
 } else if (require.main === module && process.argv[2] === '--fetch') {
@@ -4736,6 +5072,18 @@ if (require.main === module && process.argv[2] === '--someip-gen') {
         let q;
         try { q = JSON.parse(input); } catch (e) { return out({ error: 'bad request' }); }
         return ytRequest(q.method, q.url, q.headers, q.body, q.timeoutMs, uplinkLookup(), proxy.fromEnv()).then(out, (e) => out({ error: e.message }));
+    });
+} else if (require.main === module && process.argv[2] === '--pull') {
+    // the upload puller (as the fetch uid): one job from stdin, its progress lines on stdout (pullUpload)
+    let input = '';
+    const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (d) => { input += d; });
+    process.stdin.on('end', () => {
+        let job = null;
+        try { job = JSON.parse(input); } catch (e) { /* bad */ }
+        pullUpload(job, uplinkLookup(), proxy.fromEnv(), out).catch((e) => out(Object.assign({ ev: 'error', msg: String(e.message) }, e.gone ? { gone: true } : {},
+            e.net || NET_RE.test(String(e.message)) ? { net: true } : {}))).then(() => process.stdout.write('', () => process.exit(0)));
     });
 } else if (require.main === module && process.argv[2] === '--bridge') {
     // the bridge child (as the fetch uid): request lines on stdin, their answers on stdout, until stdin closes

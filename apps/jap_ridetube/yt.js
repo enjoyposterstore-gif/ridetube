@@ -30,7 +30,9 @@
  *                         comments{id,items:[{a,t,l,r,w}],count|error}; summary{id,text,from|error:nokey|noask|badkey|quota|failed|offline}
  *                         ask{id,title,note,foot,chips|error:signin|noask|offline}; ask_answer{id,i,blocks,chips|error:stale|failed|...}
  *                         gemini{set}: whether the service holds a Gemini key (after hello, and when it changes)
- *                         library{items:[{id,title,channel,duration_s,ready,pct?,error?,auto?}]}: the downloads, newest
+ *                         library{items:[{id,title,channel,duration_s,ready,pct?,error?,auto?,local?,server?}], free_mb?, total_mb?}:
+ *                         the downloads (local: a computer's video through the server, cap upload; server: its stage
+ *                         there while not ready: uploading | queued | converting | failed), newest
  *                         first, on every change; auto_download{max}; error{msg,offline:true}: a play failed with no network
  *                         a tile may carry short:true (a Short: shown only with the Show Shorts setting)
  *          Thumbs are asked lazily (Model.wantThumb, from the screens' draw path): only for the tiles drawn.
@@ -154,7 +156,8 @@ class Model {
         this.ytdlpAuto = true;       // the yt-dlp updates setting, told to the daemon on every connect
         this.storeProxy = true;      // "Use the MGU Store's proxy", told the same way (cap proxy)
         this.ytdlp = null;           // the daemon's {auto, version, bundled, checking}; {unsupported: true} from an older one
-        this.library = [];           // the downloads (cap download): [{id, title, channel, duration_s, ready, pct?, error?, auto?}]
+        this.library = [];           // the downloads (cap download): [{id, title, channel, duration_s, ready, pct?, error?, auto?, local?, server?}]
+        this.disk = null;            // (0.7.9) the car's space: {free, total} MB, from library
         this.autoDl = 0;             // the auto-download setting (0: off), told to the daemon on every connect
         this.errorOffline = false;   // the last play error came with no network
         this.rev = 0;                // bumped on every change the screens show
@@ -177,7 +180,7 @@ class Model {
     setConnected(on) {
         this.connected = on;
         if (on) { this.send(Object.assign({ cmd: 'hello' }, this.hi)); this.send({ cmd: 'status' }); this.send({ cmd: 'auth_status' }); this.send({ cmd: 'positions' }); this.videoOn = null; this._video(); } else {
-            this.caps = []; this.clock = null; this.library = []; this.notes = null; this.ask = null; this.replies = null; this.avPending.clear(); this.moments = null;
+            this.caps = []; this.clock = null; this.library = []; this.disk = null; this.notes = null; this.ask = null; this.replies = null; this.avPending.clear(); this.moments = null;
             this.searching = false; this.state = 'idle'; this.pending.clear();
             this.auth = { state: 'unknown', code: null, url: null, msg: null };
             Object.keys(this.feeds).forEach((w) => { this.feeds[w].loading = false; });
@@ -719,7 +722,12 @@ class Model {
     startOver() { this.resumed = null; return this.skip(-this.elapsed); }
 
     /* ---------- 0.6.0 (cap download): downloads, kept on the car and played with no network ---------- */
-    ev_library(m) { this.library = valid(m.items, 300); this._prune(); }
+    ev_library(m) {
+        this.library = valid(m.items, 300);
+        // (service 0.5.21) the car's free space where the downloads go: {free, total} MB, null when it did not say
+        this.disk = m.free_mb >= 0 ? { free: m.free_mb, total: m.total_mb > 0 ? m.total_mb : null } : null;
+        this._prune();
+    }
     ev_auto_download(m) { if (m.max >= 0) this.autoDl = m.max; }
     /** id's download: its library item, or null */
     saved(id) { return this.library.find((r) => r.id === id) || null; }

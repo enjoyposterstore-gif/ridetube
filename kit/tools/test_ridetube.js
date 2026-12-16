@@ -2349,8 +2349,29 @@ async function offlineFrames(x) {
         const cat = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', f), 'utf8')), l = cat.Lib || cat.Library;   // (Lib: a shorter rail label)
         if (!/^zh/.test(f)) assert.ok(cv.textWidth(l, 18, { literal: true, font: 'bold' }) <= 90, f + ': ' + l + ' fits the rail');
     });
+    // (0.7.9) cap upload: the Library's two tabs, the car's free space; an upload not on the car yet does not play
+    d.send({ ev: 'hello', service: '0.5.21', caps: ['health', 'related', 'hist', 'remote', 'download', 'upload'] });
+    d.send({ ev: 'library', free_mb: 3000, total_mb: 58120, items: [
+        { id: 'UPSERVER01_', title: 'On the server', channel: '', duration_s: null, ready: false, local: true, server: 'converting', pct: 40 },
+        { id: 'UPREADY001_', title: 'A film from a computer', channel: '', duration_s: 5400, ready: true, local: true },
+        { id: 'DLREADY0002', title: 'A YouTube one', channel: 'Chan', duration_s: 600, ready: true }] });
+    hu.handlers.BTN_HOME(); await sleep(50); await drawn();
+    tgt('rail:search').run(); await drawn();
+    tgt('search:library').run(); await sleep(50); await drawn();
+    assert.ok(tgt('lib:yt') && tgt('lib:pc') && texts.indexOf('Свободно 2,9 ГБ из 56,8 ГБ') >= 0, 'the tabs and the free space: ' + texts.join('|'));
+    assert.ok(tgt(/^l:\d+:DLREADY0002$/) && !tgt(/^l:\d+:UPREADY001_$/), 'From YouTube: the YouTube one only: ' + keys());
+    tgt('lib:pc').run(); await sleep(50); await drawn();
+    snap(hu, 'library-pc');
+    assert.ok(tgt(/^l:\d+:UPREADY001_$/) && tgt(/^l:\d+:UPSERVER01_$/) && !tgt(/^l:\d+:DLREADY0002$/), 'From computer: the uploads only: ' + keys());
+    assert.ok(texts.indexOf('Сервер готовит видео 40 %') >= 0, 'the server\'s stage on its tile: ' + texts.join('|'));
+    const nPlay = d.cmds('play').length;
+    tgt(/^l:\d+:UPSERVER01_$/).run(); await sleep(50);
+    assert.strictEqual(d.cmds('play').length, nPlay, 'an upload not on the car yet: not played');
+    tgt(/^l:\d+:UPREADY001_$/).run();
+    await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'UPREADY001_', 2000, 'an upload on the car plays');
+    d.send({ ev: 'state', state: 'idle' });
     hu.ui.visible = v;
-    console.log('ok   downloads: Library and On this car, Download / Downloaded in the player, the tiles\' states, signed out, the offline hint, auto-download');
+    console.log('ok   downloads: Library and On this car, Download / Downloaded in the player, the tiles\' states, signed out, the offline hint, auto-download; uploads: the tabs, the free space');
 }
 
 async function wp12Frames(x) {

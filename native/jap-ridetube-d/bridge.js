@@ -11,7 +11,8 @@
  *     data(cmd, emit)           runs a data command, its events to emit (never to the app's lists),
  *     action(cmd) -> bool       hands an action to the app (false: no app connected),
  *     emitApp(ev)               an event for the app (bridge status),
- *     appOn() -> bool, version, stateDir, url, now?() }
+ *     appOn() -> bool, version, stateDir, url, now?(),
+ *     uploads?(list)            car_poll's uploads list (0.5.21), every answer that has one }
  *   b.start() / b.close()       the poll loop (when on); b.setOn(bool) the app's setting, kept in state/bridge.json
  *   b.onEmit(ev)                every daemon -> app event: the player's state, times, chapters, account, voice
  *   b.appState(s)               the app's own part of the state (bridge_state): screen, queue, opts, channel, lang
@@ -184,6 +185,8 @@ class Bridge {
                 this.setOnline(true, j.phones);
                 if (first) this.push();
                 (Array.isArray(j.cmds) ? j.cmds : []).forEach((x) => { try { this.run(x); } catch (e) { this.h.log('bridge cmd: ' + e.message); } });
+                // 0.5.21: the server's uploads (a computer's videos for the car), in every answer of a server that has them
+                if (Array.isArray(j.uploads) && this.h.uploads) { try { this.h.uploads(j.uploads); } catch (e) { this.h.log('bridge uploads: ' + e.message); } }
             } catch (e) {
                 if (gen !== this.gen) return;
                 if (!e.quiet && (fails === 0 || fails === 3)) this.h.log('bridge: ' + String(e.message).slice(0, 120));

@@ -237,6 +237,10 @@ Daemon → app:
 - 0.5.0, cap `download`: `{"ev":"library","items":[{id,title,channel,duration_s,ready,pct?,error?,auto?}]}`: the downloads,
   newest asked first, sent on each change. `ready`: on the car, playable offline; else queued, or being fetched (`pct`
   0-99), or `error` `download failed` / `not enough space`. `{"ev":"auto_download","max"}`: the setting (above).
+  0.5.21: `free_mb`, `total_mb` too (the cache's file system, df every 10 s at most; null when it cannot be read), and
+  with cap `upload` the items of a computer's videos carry `local: true`; one still on the server comes first, with
+  `server` (`uploading` | `queued` | `converting` | `failed`), its `pct` there and, failed, `error` `conversion failed`
+  (below, "Uploads from a computer").
 - `{"ev":"retry","id","n","msg"}`: the fetch of the video being prepared failed (the network, not the video), tried again
   after a wait; `n` counts from 1.
 - `{"ev":"extras","id","chapters":[[ms,title]],"segments":[[ms,ms,category]]}`: the playing video's chapters (yt-dlp's)
@@ -493,6 +497,27 @@ commands, short POSTs (`car_push`) carry the state and the answers to the phone'
 - A phone's data request (feed, search, channel, playlist, related, positions, library, comments, learn) runs on a copy
   of the daemon / account whose `emit` is the phone's: the app's lists never get it, and a feed never joins the app's
   request in flight. Actions go to the app as `bridge_do`; it does them as taps.
+
+## Uploads from a computer (0.5.21, cap `upload`)
+
+A video file (a film from another site) sent from a computer through the same server's page (Downloads, From
+computer) plays in the car as a download does. The server converts it (its `conv/worker.py`: ffmpeg, then
+`ytfetch.py`'s own demuxer, so `video.h264` / `index.bin` are byte for byte this format) into `meta.json`,
+`thumb.rgba`, `index.bin`, `audio.m4a` and `video.h264`, and lists its uploads in every `car_poll` answer
+(`uploads: [{id, title, state, pct?, dur_s?, files?: [[name, bytes]], at}]`).
+
+- An upload's id is 10 letters or digits and `_`: it passes the video id pattern, so it lives in `cache/` and
+  `saved/` as a download, but it is never a YouTube id (those end in one of `AEIMQUYcgkosw048`). Nothing asks YouTube
+  about it: no related, comments, subtitles (`learn` says `no_en`), summary, history or SponsorBlock, no prefetch; a
+  play of one not here fails at once (`upload: not on the car yet`).
+- A ready one gets a `saved/<id>` marker (`local: true`) and is pulled by `ytd.js --pull` as the fetch uid: 16 MiB
+  Range requests of `car_file` (the car's key on its stdin), each file into `<name>.part` and renamed once whole, the
+  video last (until then the folder is not `ready`). A cut pull goes on from its `.part` files (a play, the space, a
+  reboot). The child's lines: `{"ev":"pct","pct"}`, then `{"ev":"done"}` or `{"ev":"error","msg","gone"?,"net"?}`.
+- As a download: one at a time (after the YouTube ones), never while a play starts, plays or is paused, only with
+  its size free besides `minFreeMb` (4 GB), stopped under `dlStopFreeMb`; 3 failures (not the network) give it up
+  (`download` asks again). Once it is whole the server is told (`car_up` `done`) and drops its copy; `remove` tells it
+  `drop` (never brought back by a list that still has it). One the server no longer lists, not whole here, goes.
 
 ## Phone remote (`remote.js`, `remote.html`, `remote-strings.json`)
 
