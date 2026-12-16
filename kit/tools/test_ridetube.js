@@ -334,7 +334,7 @@ async function clientAndModel() {
 // pictures (10: id, w, h), pixmaps (X_PIXMAP: id, w, h) and their rects (X_PIXELS: id, x, y, w, rows); bad: what mgu-render
 // takes for a bad message and ends the connection for (a picture over 1024 px a side, a pixmap over 2048, a rect outside it)
 function scan(s) {
-    const r = { types: [], pics: [], all: [], frames: [], op19: false, vrect: null, xf: false, pictures: [], pixmaps: [], pixels: [], bad: [] };
+    const r = { types: [], pics: [], at: [], all: [], frames: [], op19: false, vrect: null, xf: false, pictures: [], pixmaps: [], pixels: [], bad: [] };
     const pm = {};
     for (let o = 0; o + 8 <= s.length;) {
         const t = s.readUInt32LE(o), len = s.readUInt32LE(o + 4);
@@ -354,11 +354,14 @@ function scan(s) {
             r.pixels.push({ id, x, y, w, rows: h });
             if (n !== 1 || !pm[id] || x + w > pm[id][0] || y + h > pm[id][1] || len < 24 + w * h * 4) r.bad.push('pixels ' + id + ' ' + x + ',' + y + ' ' + w + 'x' + h);
         }
-        if (t === 7) { r.pics = []; r.frames.push(r.pics); r.vrect = null; }   // vrect: the last frame's
+        if (t === 7) { r.pics = []; r.at = []; r.frames.push(r.pics); r.vrect = null; }   // vrect, at ([id, x, y, w, h] each picture drawn): the last frame's
         if (t === 7) for (let i = o + 8; i + 28 <= o + 8 + len; i += 4) {
             const w = s.readUInt32LE(i);
             if (w === 19 && s.readUInt32LE(i + 24) === 1) { r.op19 = true; r.vrect = [4, 8, 12, 16].map((k) => s.readFloatLE(i + k)); }
-            if (w === 18 && s.readUInt32LE(i + 24) > 0 && s.readUInt32LE(i + 24) < 4096) { r.pics.push(s.readUInt32LE(i + 24)); r.all.push(s.readUInt32LE(i + 24)); }
+            if (w === 18 && s.readUInt32LE(i + 24) > 0 && s.readUInt32LE(i + 24) < 4096) {
+                r.pics.push(s.readUInt32LE(i + 24)); r.all.push(s.readUInt32LE(i + 24));
+                r.at.push([s.readUInt32LE(i + 24)].concat([4, 8, 12, 16].map((k) => s.readFloatLE(i + k))));
+            }
         }
         o += 8 + len;
     }
@@ -1193,10 +1196,25 @@ async function appFrames() {
         d.send({ ev: 'extras', id: 'MOMENTSVID1', chapters: [], segments: [[50000, 60000, 'sponsor']] });
         d.send({ ev: 'time', elapsed: 41000, total: 600000 });
         await drawnUntil(() => texts.some((x) => x.indexOf('The first moment') >= 0) || (texts.length = 0, false), 'extras with no chapters: the moments stay');
+        // (0.7.12) a computer's video and a web page's: nothing of YouTube - no Ask, Comments, Learn English (nor their pane,
+        // open from the video before), a web video no Download; a YouTube one has them all again
+        const ownTop = async (id) => {
+            d.send({ ev: 'state', state: 'playing', id }); d.send({ ev: 'time', elapsed: 1000, total: 60000 });
+            await sleep(100); await hu.loopFn();
+            for (let k = 0; k < 10 && (at(/^ov:ask$/) || at(/^ov:pclose$/)); k++) { await sleep(100); await hu.loopFn(); }
+            disp.onPageFocus('ov:play'); await hu.loopFn();
+            assert.ok(!at(/^ov:pclose$/), id + ': no side pane');
+            return rowOrder();
+        };
+        assert.deepStrictEqual(await ownTop('AbCdEfGh12_'), ['ov:back', 'ov:dl'], 'a computer\'s video: Download (to remove it) only');
+        assert.deepStrictEqual(await ownTop('AbCdEfGh1__'), ['ov:back'], 'a web video: nothing but Back');
+        d.send({ ev: 'state', state: 'playing', id: 'ZYXWVUTSRQP' });
+        for (let k = 0; k < 10 && !at(/^ov:ask$/); k++) { await sleep(100); await hu.loopFn(); }
+        assert.deepStrictEqual(rowOrder(), ['ov:back', 'ov:ask', 'ov:notes', 'ov:dl', 'ov:learn'], 'a YouTube video: all of them again');
         d.send({ ev: 'hello', service: '0.5.8', caps: ['loop'] });
         await sleep(100); await hu.loopFn();
         assert.ok(!at(/^ov:notes$/) && !at(/^ov:ask$/), 'an older service: no Comments, no Ask');
-        console.log('ok   side pane: comment cards and Ask (YouTube\'s, else the user\'s key, asked on a tap) right of the video, scrolled by the knob, Remove key');
+        console.log('ok   side pane: comment cards and Ask (YouTube\'s, else the user\'s key, asked on a tap) right of the video, scrolled by the knob, Remove key; none for a computer\'s or a web video');
 
         // Playlists: a playlist plays on past its grid's row of four; members-only videos left out (the setting's default)
         hu.handlers.BTN_PL();
@@ -2561,10 +2579,54 @@ async function browserFrames(x) {
     const nBack = count('back');
     assert.ok(disp.onBack(true) === true, 'pushed left: taken');
     await until(() => count('back') === nBack + 1, 2000, 'the page\'s back');
+    // 0.7.12 the tiles: once the server says it has them (tl), asks carry img = the tiles' version held (0: none); a
+    // screen above and one below come (pixmaps 3 and 4, uploaded at once: drawn clipped away); a finger's drag moves the
+    // picture at once with the tile below right under it, the scroll asked is what was shown, and the picture stays
+    // there until the scrolled one comes; the knob moves it at once too
+    answer(last('back'), page({ v: 20, sv: 10, sy: 400, tl: true, jpeg: BIG_A }));
+    await sleep(50);
+    answer(last('state'), page({ v: 21, sv: 10, sy: 400, tl: true }));
+    await until(() => (last('state') || {}).since === 21, 2000, 'polling, the tiles asked');
+    assert.strictEqual(last('state').img, 0, 'the tiles asked, none held: ' + JSON.stringify(last('state')));
+    const nPm = frame().pixmaps.length;
+    answer(last('state'), page({ v: 22, sv: 10, sy: 400, tl: true, tiles: { tv: 7, sy: 400, top: false, bottom: false, up: { off: -440, jpeg: BIG_B }, dn: { off: 440, jpeg: BIG_B } } }));
+    await until(() => (last('state') || {}).since === 22, 2000, 'polling on');
+    assert.strictEqual(last('state').img, 7, 'the tiles\' version held: ' + JSON.stringify(last('state')));
+    for (let i = 0; i < 60 && frame().pixmaps.length < nPm + 2; i++) { await sleep(50); await drawn(); }
+    const at = (id) => frame().at.find((x) => x[0] === id);
+    { const f = frame(), pm = f.pixmaps.slice(nPm).map((x) => x.join('x')).sort();
+      assert.deepStrictEqual(pm, ['3x1376x440', '4x1376x440'], 'the tiles: pixmaps 3 and 4: ' + JSON.stringify(f.pixmaps));
+      assert.ok(at(2) && at(3) && at(4), 'all three drawn: ' + JSON.stringify(f.at));
+      assert.ok(at(3)[2] < at(2)[2] && at(4)[2] > at(2)[2], 'the tiles above and below the picture (clipped away): ' + JSON.stringify(f.at));
+      assert.deepStrictEqual(f.bad, [], 'nothing bad'); }
+    const y2 = at(2)[2];
+    const nSc2 = count('scroll');
+    disp._touch(1, 800, 330); disp._touch(2, 800, 280); disp._touch(2, 800, 230); await drawn();
+    assert.ok(at(2)[2] < y2 - 50, 'the picture moved up with the finger at once: ' + JSON.stringify(frame().at));
+    assert.ok(Math.abs(at(4)[2] - (at(2)[2] + at(2)[4])) < 1, 'the tile below right under it: ' + JSON.stringify(frame().at));
+    const moved = at(2)[2];
+    disp._touch(3, 800, 230);
+    await until(() => count('scroll') === nSc2 + 1, 2000, 'the drag: one scroll');
+    const sc2 = last('scroll'), kpx = 440 / at(2)[4];
+    assert.ok(Math.abs(sc2.dy - Math.round((y2 - moved) * kpx)) <= 1, 'the scroll asked: what was shown (picture px): ' + JSON.stringify(sc2));
+    await drawn();
+    assert.ok(Math.abs(at(2)[2] - moved) < 1, 'let go: it stays there until the scrolled picture comes: ' + JSON.stringify(frame().at));
+    answer(sc2, page({ v: 23, sv: 11, sy: 400 + sc2.dy, tl: true, jpeg: BIG_B }));
+    await sleep(50); await drawn();
+    assert.ok(Math.abs(at(2)[2] - y2) < 1, 'the scrolled picture in place: ' + JSON.stringify(frame().at));
+    assert.ok(!at(3) && !at(4), 'no tiles of another place: ' + JSON.stringify(frame().at));
+    const nSc3 = count('scroll');
+    assert.strictEqual(disp.scrollPage(70), true, 'the knob down: taken');
+    await drawn();
+    assert.ok(at(2)[2] < y2 - 10, 'the knob: moved at once: ' + JSON.stringify(frame().at));
+    await until(() => count('scroll') === nSc3 + 1, 2000, 'the knob: one scroll when it stops');
+    answer(last('scroll'), page({ v: 24, sv: 12, sy: 400 + sc2.dy + last('scroll').dy, tl: true, jpeg: BIG_A }));
+    await sleep(50); await drawn();
+    assert.ok(Math.abs(at(2)[2] - y2) < 1, 'the knob\'s picture in place: ' + JSON.stringify(frame().at));
     if (appWas) Object.defineProperty(hu.ctx, 'app', appWas);
     hu.handlers.BTN_HOME(); await sleep(50);
     assert.deepStrictEqual(frame().bad, [], 'the whole stream: nothing the renderer ends the connection for');
-    console.log('ok   browser: the rail\'s last entry, start page, a site opened and drawn, the long-poll, tap / drag / knob, Watch (web, YouTube, no video, DRM), favourites, typing parked, voice, back');
+    console.log('ok   browser: the rail\'s last entry, start page, a site opened and drawn, the long-poll, tap / drag / knob, Watch (web, YouTube, no video, DRM), favourites, typing parked, voice, back, the tiles (a drag / the knob move at once)');
 }
 
 async function wp12Frames(x) {

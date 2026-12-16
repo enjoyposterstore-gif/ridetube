@@ -29,6 +29,8 @@
  *                    +10 s (held: previous / next video) (middle), the progress bar with the times (bottom). A tap or the controller shows
  *                    it; it hides 4 s later while the picture plays (a tap beside the controls hides it at once);
  *                    preparing, paused, driving or no picture: it stays, with the "Preparing... N %" ring.
+ *                    0.7.12: a computer's video or a web page's: no Ask, Comments or Learn English (nothing of
+ *                    YouTube is there for them), a web video no Download (OWN_RE, WEB_RE).
  *                    The controller pushed left goes back to the list (the HMI's BACK key closes the screen).
  *                    Where the HMI runs the screen: the video in a box under the header, over the HMI's bar.
  *         bar: none where the kit runs the screen (the rail and the overlay have its jobs; a "Playing" rail entry
@@ -941,7 +943,14 @@ mgu.run({
             dirty = true;
         }
         let paneMode = null, paneTop = 0, paneBody = null, paneDrag = null;
-        const canPane = (m) => (m === 'learn' || (m === 'ask' ? model.can('ask') || model.can('summary') : model.can('comments')));
+        // (0.7.12) a computer's video (10 letters or digits and "_") or a web page's (9 and "__"), as the service's LOCAL_RE:
+        // no YouTube id ends so (its 11th sign holds 4 bits: AEIMQUYcgkosw048). Nothing of YouTube is there for them (no
+        // comments, subtitles or Gemini: the service answers empty), so the player shows no Comments, Ask or Learn English;
+        // a web video no Download either (it plays from the server; the service's download does nothing for it)
+        const OWN_RE = /^(?:[A-Za-z0-9]{10}_|[A-Za-z0-9]{9}__)$/, WEB_RE = /^[A-Za-z0-9]{9}__$/;
+        const ownVid = (id) => typeof id === 'string' && OWN_RE.test(id), webVid = (id) => typeof id === 'string' && WEB_RE.test(id);
+        const canDl = () => !!model.id && model.can('download') && !webVid(model.id);
+        const canPane = (m) => !ownVid(model.id) && (m === 'learn' || (m === 'ask' ? model.can('ask') || model.can('summary') : model.can('comments')));
         const paneShown = () => !!paneMode && mode === 'player' && !!model.id && canPane(paneMode);
         function togglePane(m) { if (phrase) phraseAction('off'); if (m === 'learn') { lesson = null; wordNotice = ''; } paneMode = paneMode === m ? null : m; paneTop = 0; }
         let ovUntil = 0;
@@ -1544,7 +1553,7 @@ mgu.run({
                 fill: (on) => { settings.set('fill', on); model.fill(on); },
                 repeat: (on) => { if (repeatOn() !== on && canRepeat()) toggleRepeat(); },
                 audioOnly: (on) => setAudioOnly(on),
-                learnPanel: (on) => { if ((paneMode === 'learn') !== on && model.id) togglePane('learn'); },
+                learnPanel: (on) => { if ((paneMode === 'learn') !== on && model.id && (!on || canPane('learn'))) togglePane('learn'); },
                 // the car's screen shows a page (the phone's "Show in the car")
                 open: (pg, q, id) => {
                     if (pg === 'search') { if (!search(q)) { show('results'); ui.open('VIEW'); } return; }
@@ -1798,9 +1807,10 @@ mgu.run({
          */
         const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:learn', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:audio', 'ov:bar'];
         const ovKeys = () => {
-            const k = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id)));
-            const q = k.indexOf('ov:learn');
-            return model.can('download') && model.id ? k.slice(0, q).concat('ov:dl', k.slice(q)) : k;
+            const k = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id))
+                && (x !== 'ov:learn' || (canPane('learn') && model.id)));
+            const q = k.indexOf(k.indexOf('ov:learn') >= 0 ? 'ov:learn' : 'ov:close');   // (Download: left of Learn English, else last of the top)
+            return canDl() ? (q >= 0 ? k.slice(0, q).concat('ov:dl', k.slice(q)) : k.concat('ov:dl')) : k;
         };
         // a play failed with no internet while downloads are on the car: where they are
         const offlineHint = () => (model.state === 'error' && model.errorOffline && model.downloaded().length ? translate('Downloaded videos still play - Library') : null);
@@ -1850,8 +1860,9 @@ mgu.run({
             // top right, Download (cap download), left of On phone: a press downloads the video; on one downloaded (or on its
             // way), the first press asks "Press again to remove" for 5 s (as Sign out), the second removes it
             let tright = SW - 64;
-            if (model.id && model.can('download')) {
-                const sv = model.saved(model.id), dlx = SW - 150 - 42 - cv.textWidth('Learn English', 24, LIT) - 70;
+            const learnOn = !!model.id && canPane('learn'), learnL = learnOn ? SW - 150 - 42 - cv.textWidth('Learn English', 24, LIT) : SW - 64;
+            if (canDl()) {
+                const sv = model.saved(model.id), dlx = learnOn ? learnL - 70 : SW - 150;   // (no Learn English: in its place)
                 const armed = !!removeArmed && removeArmed.id === model.id && !!sv && !sv.error;
                 const label = armed ? translate('Press again to remove') : !sv ? translate('Download') : sv.ready ? translate('Downloaded') : dlText(sv);
                 ctl('ov:dl', dlx, by, 30, () => {
@@ -1869,7 +1880,7 @@ mgu.run({
                 tright = dlx - 42 - lw - 24;
             }
             // left of them, Comments and Ask (the side pane's two modes), each pink while its pane is open
-            if (!model.can('download')) tright = SW - 150 - 42 - cv.textWidth('Learn English', 24, LIT) - 24;
+            if (!canDl()) tright = learnOn ? learnL - 24 : SW - 64;
             [['comments', 'ov:notes', 'Comments', (k, nx) => {
                 cv.strokeRoundRect(nx - 15, by - 14, 30, 22, 6, 3, k);
                 cv.polyline([[nx - 6, by + 8], [nx - 9, by + 16], [nx + 2, by + 8]], 3, k);
@@ -1884,7 +1895,7 @@ mgu.run({
             });
             if (model.title) cv.text(fit(cv, model.title, 30, Math.min(SW - LX - 160, tright - LX - 96), LITB), LX + 96, by - 4, 30, '#ffffff', LITB);
             if (ch) cv.text(fit(cv, ch, 22, Math.min(SW - LX - 300, tright - LX - 96), LIT), LX + 96, by + 30, 22, '#cccccc', LIT);
-            if (model.id) {
+            if (learnOn) {
                 const px = SW - 150;
                 ctl('ov:learn', px, by, 30, () => togglePane('learn'), (c) => cv.text('EN', px, by + 8, 23, c, { literal: true, align: 'center', font: 'bold' }));
                 cv.text('Learn English', px - 42, by + 9, 24, paneMode === 'learn' ? C.red : '#ffffff', Object.assign({}, LIT, { align: 'right' }));

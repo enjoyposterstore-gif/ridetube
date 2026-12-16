@@ -6,6 +6,10 @@
  * (0.7.11: a renderer's plain picture is 1024 px a side at most, and a wider one ended its connection - the app then
  * fell back to the HMI's own image), of which only the rows that changed go to the renderer again.
  * A tap on the picture is a click there, a finger dragged scrolls it, the knob and the touchpad's two fingers too.
+ * 0.7.12: the tiles - the server sends a screen of the page above the picture and one below it (pixmaps 3 and 4, a
+ * moment after the picture: taken by scrolling there and back, the page's fixed parts hidden), so a finger or the knob
+ * moves the picture at once and the page shows where it goes (not black) until the scrolled picture comes; asked with
+ * img: the tiles' version held (img: true before the server says it has them: tl).
  * Typing (the HMI speller) only while parked; the voice button any time.
  *
  * The start page: the search / address field (Startpage: Google's results; Google refuses servers), the voice
@@ -27,7 +31,7 @@
  */
 const fs = require('fs');
 
-const PIC = 2, MAX_H = 1000;                       // the page's picture id; its height at most (bd.js: h <= 1000)
+const PIC = 2, UP = 3, DN = 4, MAX_H = 1000;      // the page's picture id, its tiles'; its height at most (bd.js: h <= 1000)
 const FAV_MAX = 18, POLL_WAIT = 20000, RETRY_MS = 4000, KNOB = 2;
 const VID_RE = /^[\w-]{11}$/, SID_RE = /^[A-Za-z0-9]{9}__$/;
 // the ready sites: [name, address, the colour of its letter]
@@ -55,7 +59,7 @@ module.exports = function browserPage(o) {
     const st = {
         start: true,      // the start page shows (else the web page)
         view: null,       // what the server said last: {v, boot, url, title, loading, back, fwd, zoom, sy, sh, watch, drm, err, up}
-        pic: null,        // the picture uploaded: {w, h, sv, boot, data (its pixels, to find the rows a new one changes)}
+        pic: null,        // the picture uploaded: {w, h, sv, boot, sy, url, data (its pixels, to find the rows a new one changes)}
         busy: 0,          // ops on their way (the long-poll aside)
         opening: false,   // an address asked: "Opening..." until its answer
         watching: false,  // Watch pressed: its answer awaited
@@ -63,8 +67,13 @@ module.exports = function browserPage(o) {
         polling: false, retryT: null,
         area: null,       // where the picture is drawn: {x, y, w, h} logical, {s, ox, oy} the screen's
         drag: null,       // a finger on the picture: {lx, ly, dx, dy, moved}
-        shift: 0,         // a drag let go: the picture drawn moved by it until the scrolled one comes
+        want: null,       // where the page is scrolled to (picture px) while scrolls asked are not in the picture yet
+        scrolls: 0,       // scrolls on their way
         acc: 0, accT: null,
+        tl: false,        // the server sends tiles
+        tv: 0,            // the tiles' version held (or being decoded)
+        tiles: null,      // the tiles uploaded: {tv, sy, boot, url, top, bottom, up: {off, w, h} | null, dn} (off: picture px)
+        tilesIn: null, tilesT: null,   // tiles come, decoded one at a time
         favDel: null,     // a favourite's X pressed once: {url, until}
     };
     let seq = 0, favs = loadFavs();
@@ -90,7 +99,7 @@ module.exports = function browserPage(o) {
     function ask(op, extra) {
         if (!model.connected) { o.flash(o.OFF); return false; }
         const n = ++seq, sz = size(), v = st.view, p = st.pic;
-        const m = Object.assign({ cmd: 'browse', seq: n, op, w: sz.w, h: sz.h, img: true, sv: p && v && p.boot === v.boot ? p.sv : 0 }, extra || {});
+        const m = Object.assign({ cmd: 'browse', seq: n, op, w: sz.w, h: sz.h, img: st.tl ? st.tv : true, sv: p && v && p.boot === v.boot ? p.sv : 0 }, extra || {});
         if (!o.send(m)) { o.flash(o.OFF); return false; }
         pending.set(n, op);
         if (op === 'state') st.polling = true; else st.busy++;
@@ -109,7 +118,11 @@ module.exports = function browserPage(o) {
     // an answer's view taken when it is not older than the one shown (a new bd.js run: its count starts again)
     function take(m) {
         const v = st.view;
+        if (m.tl === true) st.tl = true;
+        if (v && m.boot !== v.boot) { st.tv = 0; st.tiles = null; st.tilesIn = null; }   // (a new bd.js run: its tiles count again)
         if (!v || m.boot !== v.boot || num(m.v) >= v.v) {
+            // another page: no scroll or tiles of the last one
+            if (v && str(m.url, 4000) !== v.url) { st.want = null; st.tiles = null; st.tilesIn = null; }
             const w = m.watch && typeof m.watch === 'object' ? m.watch : null;
             st.view = {
                 v: num(m.v), boot: str(m.boot, 16), url: str(m.url, 4000), title: str(m.title, 300), loading: m.loading === true,
@@ -120,6 +133,53 @@ module.exports = function browserPage(o) {
         }
         const p = st.pic;
         if (typeof m.jpeg === 'string' && m.jpeg && (!p || p.boot !== m.boot || num(m.sv) > p.sv)) picture(m);
+        if (m.tiles && typeof m.tiles === 'object' && typeof m.tiles.tv === 'number' && typeof m.tiles.sy === 'number') tilesCome(m.tiles, str(m.boot, 16));
+    }
+    const pixels = (im) => { const d = im.data; return (Buffer.isBuffer(d) ? d : Buffer.from(d.buffer, d.byteOffset, d.byteLength)).slice(0, im.width * Math.min(im.height, MAX_H) * 4); };
+    function tilesCome(t, boot) {
+        const one = (x) => (x && typeof x === 'object' && typeof x.off === 'number' && isFinite(x.off) && typeof x.jpeg === 'string' && x.jpeg ? { off: x.off, jpeg: x.jpeg } : null);
+        st.tv = t.tv;
+        st.tilesIn = { tv: t.tv, sy: t.sy, boot, url: st.view ? st.view.url : '', top: t.top === true, bottom: t.bottom === true, up: one(t.up), dn: one(t.dn) };
+        tilesDecode();
+    }
+    // the tiles decoded one at a time, never while a finger is on the picture (a decode holds the app a moment); both
+    // done: uploaded, then drawn with the picture of their place
+    function tilesDecode() {
+        clearTimeout(st.tilesT); st.tilesT = null;
+        const t = st.tilesIn;
+        if (!t) return;
+        if (st.drag) { st.tilesT = setTimeout(tilesDecode, 150); return; }
+        const k = t.up && !t.up.px ? 'up' : t.dn && !t.dn.px ? 'dn' : null;
+        if (k) {
+            try {
+                const im = o.decode(Buffer.from(t[k].jpeg, 'base64'), { maxMemoryUsageInMB: 64, maxResolutionInMP: 4 });
+                Object.assign(t[k], { px: pixels(im), w: im.width, h: Math.min(im.height, MAX_H), jpeg: null });
+            } catch (e) { o.log.warn('browser tile: ' + e.message); t[k] = null; }
+            st.tilesT = setTimeout(tilesDecode, 0);
+            return;
+        }
+        st.tilesIn = null;
+        const out = (x, id) => { if (!x) return null; o.setImage(id, x.w, x.h, x.px, { pixmap: true }); return { off: x.off, w: x.w, h: x.h }; };
+        st.tiles = { tv: t.tv, sy: t.sy, boot: t.boot, url: t.url, top: t.top, bottom: t.bottom, up: out(t.up, UP), dn: out(t.dn, DN) };
+        o.redraw();
+    }
+    // the tiles of the picture shown (its place, its size), else null
+    function tilesOf(p) {
+        const T = st.tiles, fit = (x) => !x || x.w === p.w && x.h === p.h;
+        return T && p && T.boot === p.boot && T.sy === p.sy && T.url === p.url && fit(T.up) && fit(T.dn) ? T : null;
+    }
+    // how far the picture is drawn moved (logical px, down +): the scrolls asked not in it yet, a finger dragging it;
+    // as far as the tiles reach (none: a screen; the page's end, when the tiles say so: not past it)
+    function shiftOf(drag) {
+        const p = st.pic, a = st.area;
+        if (!p || !a) return 0;
+        const ky = a.h / p.h, T = tilesOf(p);
+        const up = T ? (T.up ? -T.up.off * ky : T.top ? 0 : a.h) : a.h, dn = T ? (T.dn ? T.dn.off * ky : T.bottom ? 0 : a.h) : a.h;
+        return Math.max(-dn, Math.min(up, (st.want !== null ? -(st.want - p.sy) * ky : 0) + (drag || 0)));
+    }
+    function askScroll(extra) {
+        if (ask('scroll', extra)) st.scrolls++;
+        else if (!st.scrolls && !st.acc) st.want = null;
     }
     // the JPEG decoded and uploaded as one pixmap: when it has the size of the last one, only the rows between the first
     // and the last that differ (a page's spinner, a video playing in it: a band; a scroll: all of it)
@@ -127,8 +187,7 @@ module.exports = function browserPage(o) {
         const t0 = Date.now();
         let im;
         try { im = o.decode(Buffer.from(m.jpeg, 'base64'), { maxMemoryUsageInMB: 64, maxResolutionInMP: 4 }); } catch (e) { o.log.warn('browser picture: ' + e.message); return; }
-        const w = im.width, h = Math.min(im.height, MAX_H), d = im.data;
-        const px = (Buffer.isBuffer(d) ? d : Buffer.from(d.buffer, d.byteOffset, d.byteLength)).slice(0, w * h * 4);
+        const w = im.width, h = Math.min(im.height, MAX_H), px = pixels(im);
         const p = st.pic, old = p && p.w === w && p.h === h ? p.data : null;
         let band = null;
         if (old) {
@@ -139,8 +198,7 @@ module.exports = function browserPage(o) {
             band = { y: a, rows: b - a };
         }
         if (!band || band.rows > 0) o.setImage(PIC, w, h, px, { pixmap: true, band });
-        st.pic = { w, h, sv: num(m.sv), boot: str(m.boot, 16), data: px };
-        st.shift = 0;
+        st.pic = { w, h, sv: num(m.sv), boot: str(m.boot, 16), sy: num(m.sy), url: str(m.url, 4000), data: px };
         if (Date.now() - t0 > 500) o.log.info('browser: picture ' + w + 'x' + h + ' decoded in ' + (Date.now() - t0) + ' ms');
     }
     function why(m) {
@@ -340,8 +398,12 @@ module.exports = function browserPage(o) {
         cv.roundRect(X0, py, pw, ph, 10, '#ffffff12');
         const p = st.pic;
         if (p && !st.opening) {
-            const d = st.drag, shift = d && d.moved ? Math.max(-ph, Math.min(ph, d.dy)) : st.shift, ky = ph / p.h;
+            // the picture where the scroll goes, the tiles above / below it (the page there) where it left the area; drawn
+            // when they come too, clipped away, so they are on the renderer before a finger needs them
+            const d = st.drag, shift = shiftOf(d && d.moved ? d.dy : 0), ky = ph / p.h, T = tilesOf(p);
             cv.clip(X0, py, pw, ph);
+            if (T && T.up) cv.picture(UP, X0, py + shift + T.up.off * ky, pw, p.h * ky, 0);
+            if (T && T.dn) cv.picture(DN, X0, py + shift + T.dn.off * ky, pw, p.h * ky, 0);
             cv.picture(PIC, X0, py + shift, pw, p.h * ky, 0);
             cv.noclip();
         } else {
@@ -368,7 +430,7 @@ module.exports = function browserPage(o) {
         state: st,
         onMsg(m) {
             if (m.ev === 'hello') {   // a new connection: what was on its way is lost
-                pending.clear(); st.busy = 0; st.polling = false; st.watching = false; st.opening = false;
+                pending.clear(); st.busy = 0; st.polling = false; st.watching = false; st.opening = false; st.scrolls = 0; st.want = null; st.acc = 0;
                 if (o.visible()) later(500);
                 return;
             }
@@ -378,7 +440,7 @@ module.exports = function browserPage(o) {
             if (op === 'state') st.polling = false; else st.busy = Math.max(0, st.busy - 1);
             if (op === 'watch') st.watching = false;
             if (op === 'open') st.opening = false;
-            if (op === 'scroll') st.shift = 0;
+            if (op === 'scroll') { st.scrolls = Math.max(0, st.scrolls - 1); if (!st.scrolls && !st.acc) st.want = null; }
             if (m.error) {
                 if (op === 'watch') o.flash(watchWhy(m), 7000);
                 else st.error = why(m);
@@ -418,21 +480,35 @@ module.exports = function browserPage(o) {
                 const px = Math.max(0, Math.round((d.lx - a.x) * kx)), py = Math.max(0, Math.round((d.ly - a.y) * ky));
                 if (!d.moved) ask('click', { x: px, y: py });
                 else {
-                    st.shift = Math.max(-a.h, Math.min(a.h, d.dy));
-                    ask('scroll', { x: px, y: py, dx: Math.abs(d.dx) > Math.abs(d.dy) * 2 ? Math.round(-d.dx * kx) : 0, dy: Math.round(-d.dy * ky) });
+                    // the scroll: what the finger moved the picture, as far as it went (shown so: it stays there), picture px
+                    const n = Math.round((shiftOf(0) - shiftOf(d.dy)) * ky), side = Math.abs(d.dx) > Math.abs(d.dy) * 2 ? Math.round(-d.dx * kx) : 0;
+                    if (n) st.want = (st.want !== null ? st.want : p.sy) + n;
+                    if (n || side) askScroll({ x: px, y: py, dx: side, dy: n });
+                    else o.redraw();
                 }
             }
             return true;
         },
         scroll(dy) {
-            const v = st.view;
-            if (st.start || !v || !v.url || !st.pic) return false;
-            // at the page's end (as the server last saw it): false, so the knob goes on to the next button
-            if (v.sh > 0 && ((dy < 0 && v.sy <= 0 && st.acc <= 0) || (dy > 0 && v.sy + st.pic.h >= v.sh - 2 && st.acc >= 0))) return false;
-            const a = st.area, ky = a ? st.pic.h / a.h : 1;
-            st.acc += dy * ky * KNOB;
+            const v = st.view, p = st.pic;
+            if (st.start || !v || !v.url || !p) return false;
+            // at the page's end (as the server last saw it, with the scrolls asked since): false, so the knob goes on to
+            // the next button
+            const at = st.want !== null ? st.want : v.sy;
+            if (v.sh > 0 && ((dy < 0 && at <= 0) || (dy > 0 && at + p.h >= v.sh - 2))) return false;
+            const a = st.area, ky = a ? p.h / a.h : 1;
+            let n = dy * ky * KNOB;
+            if (v.sh > p.h) n = Math.max(-at, Math.min(v.sh - p.h - at, n));
+            // the picture moves at once (the tiles show where it goes); one scroll a moment after the knob stops
+            st.acc += n;
+            st.want = at + n;
             clearTimeout(st.accT);
-            st.accT = setTimeout(() => { const n = Math.round(st.acc); st.acc = 0; if (n) ask('scroll', { dy: Math.max(-20000, Math.min(20000, n)) }); }, 160);
+            st.accT = setTimeout(() => {
+                const k = Math.max(-20000, Math.min(20000, Math.round(st.acc)));
+                st.acc = 0;
+                if (k) askScroll({ dy: k }); else if (!st.scrolls) { st.want = null; o.redraw(); }
+            }, 160);
+            o.redraw();
             return true;
         },
         back() {
