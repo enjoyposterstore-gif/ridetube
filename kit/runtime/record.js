@@ -62,12 +62,32 @@ function atlasById(id) { const a = atlasList.find((x) => x.id === id); return a 
 
 // pixel images (e.g. a game's frame): id -> { w, h, data (RGBA bytes), ver }. setImage() bumps ver;
 // a frame records id + ver, so a changed picture is a changed frame, and the transport uploads it
+// opts (mgu-render/1): pixmap - send it as a pixmap (renderd.js: also any picture over 1024 px a side, the limit of
+// a renderer's picture); band {y, rows} - the only rows this version changed (the data is a new buffer, the old one
+// untouched), so a pixmap gets just those
 const imageById = new Map();
-function setImage(id, w, h, data) {
+function setImage(id, w, h, data, opts) {
     const im = imageById.get(id) || { ver: 0 };
+    const same = im.w === (w | 0) && im.h === (h | 0), band = opts && opts.band;
     im.w = w | 0; im.h = h | 0; im.data = data; im.ver = (im.ver + 1) >>> 0;
+    im.pixmap = !!(opts && opts.pixmap);
+    if (band && same && im.bands) { im.bands.push({ ver: im.ver, y: band.y | 0, end: (band.y | 0) + (band.rows | 0) }); if (im.bands.length > 16) im.bands.shift(); }
+    else im.bands = band || im.pixmap ? [] : null;   // (a new size, or no band said: the whole image is new; the next may say its band)
     imageById.set(id, im);
     return im;
+}
+/** The rows of image `im` changed since version `ver`: {y, rows}; null when not known (send it whole). */
+function changedSince(im, ver) {
+    const b = im.bands;
+    if (!b || typeof ver !== 'number') return null;
+    let y = im.h, end = 0, want = ver + 1;
+    for (let i = 0; i < b.length; i++) {
+        if (b[i].ver <= ver) continue;
+        if (b[i].ver !== want) return null;       // a version in between without its band
+        y = Math.min(y, b[i].y); end = Math.max(end, b[i].end); want++;
+    }
+    if (want - 1 !== im.ver || want === ver + 1) return null;   // every version since ver, each with its band
+    return end > y ? { y, rows: Math.min(end, im.h) - y } : { y: 0, rows: 0 };
 }
 
 // cached layers (static parts of widgets): drawn once, used by id
@@ -386,4 +406,4 @@ function play(words, real) {
     return real;
 }
 
-module.exports = { Recorder, OP, pack, unpack, rampId, rampList, atlasId, atlasList, atlasById, makeLayer, dropLayer, layerById, play, softLayer, setImage, imageById };
+module.exports = { Recorder, OP, pack, unpack, rampId, rampList, atlasId, atlasList, atlasById, makeLayer, dropLayer, layerById, play, softLayer, setImage, imageById, changedSince };

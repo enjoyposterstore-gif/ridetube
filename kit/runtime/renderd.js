@@ -32,10 +32,13 @@ const E = { READY: 101, TICK: 102, ERROR: 103, STATS: 104, CCU: 105 };
 // touch (mgu-render, IterioDev's mgu-renderd): message 9 is CLAIM there; 105 and 106 come back as TOUCH and CLOSED
 const CLAIM = 9, TOUCH = 105, CLOSED = 106;
 // mgu-render/1 (mgu-store native/mgu-render/PROTOCOL.md)
-const X = { MODE: 0x4d520001, GRAB: 0x4d520002, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
+const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d520004, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
 const X_MODE_LAYER = 1;
 // IterioDev's numbers, which mgu-render/1 uses: pictures (premultiplied RGBA) and videos (PROTOCOL.md "Video")
 const PICTURE = 10, VIDEO = 13, DROP_VIDEO = 14;
+// a picture's sides: 1..1024 (one past it ends the connection: "bad message"); pixmaps (X_READY caps 8) up to X_READY's
+// largest pixmap side (mgu-render: 2048), written in rects (X_PIXELS), so a changed band is all that goes again
+const PICTURE_SIDE = 1024, CAP_PIXMAPS = 8;
 
 function msg(type, payload) {
     const len = payload ? payload.length : 0;
@@ -60,7 +63,7 @@ class RenderClient extends EventEmitter {
         this.placement = null;
         this.visible = false;
         this.inbuf = Buffer.alloc(0);
-        this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map(), video: new Map() };
+        this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map(), video: new Map(), shape: new Map() };
         this.stats = null;
         this.waiting = false;        // a frame was sent, no tick back yet
         this.retry = null;
@@ -69,6 +72,7 @@ class RenderClient extends EventEmitter {
         this.claimed = null;         // the claims sent on this connection (JSON), null: none yet
         this.native = false;         // this connection speaks mgu-render/1 (X_READY came)
         this.info = null;            // X_READY: { touch, controller, frontGate }
+        this.pixmaps = 0;            // X_READY: pixmaps up to this many px a side (0: none)
         this.onScreen = null;        // X_STATE: the renderer shows us (null: not told)
     }
 
@@ -80,7 +84,7 @@ class RenderClient extends EventEmitter {
             this.fd = fs.openSync(this.opts.file, 'w');
             this.connected = this.ready = true;
             this._write(msg(M.HELLO, this._hello()));
-            if (this.opts.native) { this.native = true; this._write(this._u32msg(X.MODE, [X_MODE_LAYER])); }
+            if (this.opts.native) { this.native = true; this.pixmaps = 2048; this._write(this._u32msg(X.MODE, [X_MODE_LAYER])); }
             setImmediate(() => this.emit('ready', this.screen));
             return this;
         }
@@ -96,7 +100,7 @@ class RenderClient extends EventEmitter {
             this._reset();
             this.inbuf = Buffer.alloc(0);   // (a message cut off with the last connection)
             s.setNoDelay && s.setNoDelay(true);
-            this.native = false; this.info = null; this.onScreen = null;
+            this.native = false; this.info = null; this.onScreen = null; this.pixmaps = 0;
             this.claimed = null;
             this._write(msg(M.HELLO, this._hello()));
             // upstream renderers take these before READY; they are sent again once READY came
@@ -164,7 +168,7 @@ class RenderClient extends EventEmitter {
         if (this.sock) this.sock.destroy();
         if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; }
     }
-    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.sent.video.clear(); this.waiting = false; }
+    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.sent.video.clear(); this.sent.shape = new Map(); this.waiting = false; }
     _write(b) {
         if (this.fd !== null) { fs.writeSync(this.fd, b); return true; }
         return this.sock && this.connected ? this.sock.write(b) : false;
@@ -182,6 +186,7 @@ class RenderClient extends EventEmitter {
                 const caps = p.readUInt32LE(8);
                 this.native = true;
                 this.info = { touch: !!(caps & 1), controller: !!(caps & 2), frontGate: !!(caps & 4) };
+                this.pixmaps = caps & CAP_PIXMAPS ? (p.length >= 48 ? p.readUInt32LE(44) : 2048) : 0;
             } else if (type === E.READY) {
                 this.ready = true; this.errLogged = false;
                 this.screen = { w: p.readUInt32LE(4), h: p.readUInt32LE(8) };
@@ -286,7 +291,36 @@ class RenderClient extends EventEmitter {
     _ensureImage(id) {
         const im = rec.imageById.get(id);
         if (!im || !im.data) return;
-        if (this.sent.image.get(id) === im.ver) return;
+        const sentVer = this.sent.image.get(id);
+        if (sentVer === im.ver) return;
+        if (this.native && (im.pixmap || im.w > PICTURE_SIDE || im.h > PICTURE_SIDE)) {
+            if (!this.pixmaps || im.w > this.pixmaps || im.h > this.pixmaps) {
+                // more than this renderer takes: never sent (it would end the connection), the picture stays empty
+                if (im.w > PICTURE_SIDE || im.h > PICTURE_SIDE) {
+                    if (!this.bigSaid) { this.bigSaid = true; this.log.warn('renderd: picture ' + id + ' ' + im.w + 'x' + im.h + ' is too big for this renderer'); }
+                    this.sent.image.set(id, im.ver);
+                    return;
+                }
+            } else {
+                // a pixmap: made once per size, then the rows changed since the version this connection has
+                const shape = im.w + 'x' + im.h;
+                let band = null;
+                if (this.sent.shape.get(id) !== shape) {
+                    this._write(this._u32msg(X.PIXMAP, [id, im.w, im.h, 1, 1]));   // premultiplied RGBA, filtered
+                    this.sent.shape.set(id, shape);
+                } else band = rec.changedSince(im, sentVer);
+                if (!band) band = { y: 0, rows: im.h };
+                if (band.rows > 0) {
+                    const b = Buffer.allocUnsafe(8 + 24 + im.w * band.rows * 4);
+                    b.writeUInt32LE(X.PIXELS, 0); b.writeUInt32LE(b.length - 8, 4);
+                    [id, 1, 0, band.y, im.w, band.rows].forEach((v, i) => b.writeUInt32LE(v, 8 + i * 4));
+                    Buffer.from(im.data.buffer, im.data.byteOffset + band.y * im.w * 4, im.w * band.rows * 4).copy(b, 32);
+                    this._write(b);
+                }
+                this.sent.image.set(id, im.ver);
+                return;
+            }
+        }
         const head = Buffer.alloc(12);
         head.writeUInt32LE(id, 0); head.writeUInt32LE(im.w, 4); head.writeUInt32LE(im.h, 8);
         const px = Buffer.from(im.data.buffer, im.data.byteOffset, im.w * im.h * 4);

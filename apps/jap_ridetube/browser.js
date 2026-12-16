@@ -2,7 +2,9 @@
 /**
  * The Browser page (0.7.10; service 0.6.0, cap browser): web pages in the car. The car has no web engine, so the page
  * is a Google Chrome on the owner's server (the phone bridge's server, its browser/bd.js), shown here as a picture: a
- * JPEG the service brings (cmd browse -> ev browser), decoded here (jpeg.js) and drawn in strips (picture ids 2..6).
+ * JPEG the service brings (cmd browse -> ev browser), decoded here (jpeg.js) and drawn as one picture, id 2: a pixmap
+ * (0.7.11: a renderer's plain picture is 1024 px a side at most, and a wider one ended its connection - the app then
+ * fell back to the HMI's own image), of which only the rows that changed go to the renderer again.
  * A tap on the picture is a click there, a finger dragged scrolls it, the knob and the touchpad's two fingers too.
  * Typing (the HMI speller) only while parked; the voice button any time.
  *
@@ -25,7 +27,7 @@
  */
 const fs = require('fs');
 
-const PIC0 = 2, STRIPS = 5, STRIP = 200;           // picture ids PIC0.., at most STRIP rows each (bd.js: h <= 1000)
+const PIC = 2, MAX_H = 1000;                       // the page's picture id; its height at most (bd.js: h <= 1000)
 const FAV_MAX = 18, POLL_WAIT = 20000, RETRY_MS = 4000, KNOB = 2;
 const VID_RE = /^[\w-]{11}$/, SID_RE = /^[A-Za-z0-9]{9}__$/;
 // the ready sites: [name, address, the colour of its letter]
@@ -53,7 +55,7 @@ module.exports = function browserPage(o) {
     const st = {
         start: true,      // the start page shows (else the web page)
         view: null,       // what the server said last: {v, boot, url, title, loading, back, fwd, zoom, sy, sh, watch, drm, err, up}
-        pic: null,        // the picture uploaded: {w, h, n (strips), sv, boot}
+        pic: null,        // the picture uploaded: {w, h, sv, boot, data (its pixels, to find the rows a new one changes)}
         busy: 0,          // ops on their way (the long-poll aside)
         opening: false,   // an address asked: "Opening..." until its answer
         watching: false,  // Watch pressed: its answer awaited
@@ -119,17 +121,25 @@ module.exports = function browserPage(o) {
         const p = st.pic;
         if (typeof m.jpeg === 'string' && m.jpeg && (!p || p.boot !== m.boot || num(m.sv) > p.sv)) picture(m);
     }
-    // the JPEG decoded and uploaded in strips (a renderer's picture stays small)
+    // the JPEG decoded and uploaded as one pixmap: when it has the size of the last one, only the rows between the first
+    // and the last that differ (a page's spinner, a video playing in it: a band; a scroll: all of it)
     function picture(m) {
         const t0 = Date.now();
         let im;
         try { im = o.decode(Buffer.from(m.jpeg, 'base64'), { maxMemoryUsageInMB: 64, maxResolutionInMP: 4 }); } catch (e) { o.log.warn('browser picture: ' + e.message); return; }
-        const w = im.width, h = Math.min(im.height, STRIPS * STRIP), n = Math.ceil(h / STRIP);
-        for (let i = 0; i < n; i++) {
-            const y0 = i * STRIP, rows = Math.min(STRIP, h - y0);
-            o.setImage(PIC0 + i, w, rows, im.data.subarray(y0 * w * 4, (y0 + rows) * w * 4));
+        const w = im.width, h = Math.min(im.height, MAX_H), d = im.data;
+        const px = (Buffer.isBuffer(d) ? d : Buffer.from(d.buffer, d.byteOffset, d.byteLength)).slice(0, w * h * 4);
+        const p = st.pic, old = p && p.w === w && p.h === h ? p.data : null;
+        let band = null;
+        if (old) {
+            const row = w * 4, same = (y) => px.slice(y * row, y * row + row).equals(old.slice(y * row, y * row + row));
+            let a = 0, b = h;
+            while (a < h && same(a)) a++;
+            while (b > a && same(b - 1)) b--;
+            band = { y: a, rows: b - a };
         }
-        st.pic = { w, h, n, sv: num(m.sv), boot: str(m.boot, 16) };
+        if (!band || band.rows > 0) o.setImage(PIC, w, h, px, { pixmap: true, band });
+        st.pic = { w, h, sv: num(m.sv), boot: str(m.boot, 16), data: px };
         st.shift = 0;
         if (Date.now() - t0 > 500) o.log.info('browser: picture ' + w + 'x' + h + ' decoded in ' + (Date.now() - t0) + ' ms');
     }
@@ -332,10 +342,7 @@ module.exports = function browserPage(o) {
         if (p && !st.opening) {
             const d = st.drag, shift = d && d.moved ? Math.max(-ph, Math.min(ph, d.dy)) : st.shift, ky = ph / p.h;
             cv.clip(X0, py, pw, ph);
-            for (let i = 0; i < p.n; i++) {
-                const rows = Math.min(STRIP, p.h - i * STRIP);
-                cv.picture(PIC0 + i, X0, py + shift + i * STRIP * ky, pw, rows * ky, 0);
-            }
+            cv.picture(PIC, X0, py + shift, pw, p.h * ky, 0);
             cv.noclip();
         } else {
             const msg = st.busy || st.opening || v.loading ? 'Загрузка…' : v.err === 'blocked' ? 'Этот адрес закрыт' : v.err ? 'Страница не открылась: ' + v.err : 'Нет картинки';

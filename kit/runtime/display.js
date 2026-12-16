@@ -37,7 +37,7 @@
  * keeps the upstream dialect. Should the renderer's foreground gate not have the app in front
  * while its screen shows, the app draws in the HMI's own image meanwhile (blocked).
  */
-const { Recorder, play } = require('./record');
+const { Recorder, play, imageById } = require('./record');
 const { Canvas } = require('./canvas');
 const { RenderClient } = require('./renderd');
 const G = require('./gauges');
@@ -826,12 +826,16 @@ class Display {
         // unchanged frame (parked car, steady values): nothing to send - but at least one a
         // second, the renderer hides an app that goes quiet for 3 s (hung app over the HMI)
         const now = Date.now();
-        const same = !force && this.lastWords && this.lastWords.length === w.byteLength && Buffer.from(w.buffer, w.byteOffset, w.byteLength).equals(this.lastWords);
+        // (a picture drawn in it changed - a new version, the same words: a changed frame too, its upload goes now)
+        let pics = '';
+        if (out.images) out.images.forEach((id) => { const im = imageById.get(id); pics += id + ':' + (im ? im.ver : 0) + ','; });
+        const same = !force && pics === this.lastPics && this.lastWords && this.lastWords.length === w.byteLength && Buffer.from(w.buffer, w.byteOffset, w.byteLength).equals(this.lastWords);
         if (same && now - this.lastSent < 1000) return;
         if (!same) this.changes++;                       // (the keepalive resend is no change)
         this.lastSent = now;
         this.gpu.frame(out);
         this.lastWords = Buffer.from(Buffer.from(w.buffer, w.byteOffset, w.byteLength));
+        this.lastPics = pics;
         this._keep(name, out, softImage);
         this._stats();
     }
