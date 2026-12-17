@@ -29,6 +29,8 @@
  *                    +10 s (held: previous / next video) (middle), the progress bar with the times (bottom). A tap or the controller shows
  *                    it; it hides 4 s later while the picture plays (a tap beside the controls hides it at once);
  *                    preparing, paused, driving or no picture: it stays, with the "Preparing... N %" ring.
+ *                    0.7.13: preparing, parked: a lane racer under the controls (game.js), the progress in a corner;
+ *                    the steering wheel's rocker or a tap moves the car (driving: the ring as before).
  *                    0.7.12: a computer's video or a web page's: no Ask, Comments or Learn English (nothing of
  *                    YouTube is there for them), a web video no Download (OWN_RE, WEB_RE).
  *                    The controller pushed left goes back to the list (the HMI's BACK key closes the screen).
@@ -187,6 +189,11 @@ mgu.run({
             fs.renameSync(tmp, dictionaryPath);
             words = updated;
         }
+        // (0.7.13) the race shown while a video prepares (game.js): parked only, where the kit runs the screen (drawFull)
+        const race = require('./game')({ file: path.join(ctx.dataDir, 'race.json'), log });
+        let raceAt = 0, raceTouch = false;   // raceAt: the last frame that drew it; raceTouch: a finger that went to it
+        const raceWanted = () => mode === 'player' && model.state === 'preparing' && model.connected && !!model.id && !parked.moving();
+        const raceOn = () => raceWanted() && Date.now() - raceAt < 500;
         const practice = require('./practice')({ words: () => words, hasKey: () => model.gemini,
             hasRemote: () => model.can('remote'), openRemote: () => { show('remote'); remote.refresh(); },
             available: () => model.can('practice'), send: (m) => ctl.send(m), redraw: () => { dirty = true; kick(); },
@@ -636,6 +643,12 @@ mgu.run({
         if (ctx.onTouch) ctx.onTouch((phase, sx, sy) => {
             // the Browser page's picture: a tap is a click on the web page, a drag scrolls it (browser.js)
             if (mode === 'browser' && browserP && browserP.touch(phase, sx, sy)) return true;
+            // (0.7.13) the race: a finger on the road (not on a control) moves the car a lane, toward its side
+            if (phase === 1 && raceOn() && picArea) {
+                const x = sx / picArea.s, y = sy / picArea.s;
+                if (x < picArea.SW && !onCtl(picArea.ctls, x, y)) { race.tap(x); raceTouch = true; dirty = true; kick(); return true; }
+            }
+            if (raceTouch) { if (phase === 3) raceTouch = false; return true; }
             // a finger moved on the side pane's text: it scrolls (a line every PANE_LINE px); not moved, a tap as before
             const pb = paneBody;
             if (phase === 1) paneDrag = pb && mode === 'player' && sx / pb.s >= pb.x0 && sy / pb.s >= pb.y0 && sy / pb.s < pb.y1 ? { sy, top: paneTop, moved: false } : null;
@@ -765,6 +778,8 @@ mgu.run({
                 }
             }
             if (!dir) return;
+            // (0.7.13) the race on screen: the rocker moves the car a lane (prev: left, next: right), on the press
+            if (raceOn()) { race.press(dir === 'next' ? 1 : -1); held = { dir, study: 'race' }; dirty = true; kick(); return; }
             const study = studyWheel();
             if (study) { held = { dir, study }; return; }
             if (!steerable()) return;
@@ -1845,6 +1860,14 @@ mgu.run({
             cv.xf(s, 0, 0);
             const LX = HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
+            // (0.7.13) preparing, parked: the race under the controls, the progress in its corner (no ring); drawn
+            // every frame while it shows (dirty: the loop's next frame comes at once)
+            const racing = raceWanted();
+            if (racing) {
+                race.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red,
+                    text: model.retry ? prepText() : 'Видео загружается · ' + Math.round(model.pct || 0) + ' %' });
+                raceAt = Date.now(); dirty = true;
+            }
             // a round control: dark, white when the controller is on it (its glyph dark then)
             const ctl = (key, x, y, r, fn, glyph, hold) => {
                 const f = focusKey === key;
@@ -1927,12 +1950,14 @@ mgu.run({
             else if (!gpu()) mid = translate('The picture needs the GPU renderer (mgu-render) - the sound plays');
             else if (live && !videoShown) mid = translate('Starting the picture...');
             if (model.state === 'preparing') {
-                const p = Math.max(0, Math.min(100, model.pct || 0));
-                cv.circle(cx, cy, 56, '#00000099');
-                cv.arc(cx, cy, 44, 52, 0, 360, '#ffffff26');
-                if (p > 0) cv.arc(cx, cy, 44, 52, 0, p * 3.6, C.red, { round: true });
-                cv.text(Math.round(p) + '%', cx, cy + 10, 30, '#ffffff', { literal: true, font: 'bold', align: 'center' });
-                cv.text(prepText(), cx, cy + 100, 26, '#dddddd', { literal: true, align: 'center' });
+                if (!racing) {   // (driving: the ring)
+                    const p = Math.max(0, Math.min(100, model.pct || 0));
+                    cv.circle(cx, cy, 56, '#00000099');
+                    cv.arc(cx, cy, 44, 52, 0, 360, '#ffffff26');
+                    if (p > 0) cv.arc(cx, cy, 44, 52, 0, p * 3.6, C.red, { round: true });
+                    cv.text(Math.round(p) + '%', cx, cy + 10, 30, '#ffffff', { literal: true, font: 'bold', align: 'center' });
+                    cv.text(prepText(), cx, cy + 100, 26, '#dddddd', { literal: true, align: 'center' });
+                }
             } else if (live) {
                 // -10 s / +10 s; held, previous / next video (#18: the button shows it, letting go takes it)
                 const skip = (key, x, dir) => ctl(key, x, cy, 42, () => model.skip(dir * 10000), (c) => {
