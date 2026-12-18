@@ -596,3 +596,7 @@ mgu-render 0.6.11 (the video layer).
 
 Overrides (tests): `MGU_YT_SOMEIP`, `MGU_YT_SRCGEN`, `MGU_YT_YTDEC`, `MGU_YT_CACHE`,
 `MGU_YT_LOGDIR`, `MGU_YT_SOCK`, `MGU_YT_STATE`, `MGU_YT_ACCOUNT`, `MGU_YT_REPORT_URL`, or the `Daemon` constructor options.
+
+## Relay for Fuel Log (0.6.1)
+
+`relay.js`: Fuel Log (app `ep_flapclean`) has no internet of its own and syncs its trips and fill-ups with the owner's CRM through this service. The socket `/run/jap-ridetube-d/fuellog.sock` (0600, Fuel Log's uid from MainApp's registry `apps/ep_flapclean.json`; root only while unknown) takes JSON lines `{"id":N,"body":{..}}` and answers `{"id":N,"status":200,"body":".."}` or `{"id":N,"error":".."}`. Only POST to `https://crmka.ecom-course.online/tools/car-parts/trips/api.php`, one request at a time, a line at most 2 MiB, 30 s a request, through the bridge child (`bridgeRequest`).

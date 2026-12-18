@@ -38,7 +38,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.6.0';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.6.1';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-15';
@@ -1478,6 +1478,7 @@ function Daemon(o) {
     if (this.childFetch) this.opts.ytRequest = (m, u, h, b, t) => this.fetch({ method: m, url: u, headers: h, body: b, timeoutMs: t });
     this.fetchUid = null;
     this.webUid = null;    // the phone remote's server (remote.js), picked when it is first turned on
+    this.relays = [];      // relay.js: another app's sync through our internet (0.6.1)
     this.practice = new (require('./practice').Practice)({
         audio: this.audio, emit: (m) => this.emit(m), dir: () => this.ram || this.opts.cacheDir,
         shared: () => this.sockShared(), key: () => this.geminiKey(), gradeUrl: this.opts.geminiUrl || GEMINI_URL,
@@ -1906,12 +1907,14 @@ Daemon.prototype.start = async function () {
     this.ram = this.pickRam();
     this.log(this.ram ? 'video windows in RAM: ' + this.ram : 'video windows on flash: no tmpfs mounted at ' + this.opts.ramDir);
     this.listen();
+    this.startRelays();
     this.rc.cleanup();   // a phone remote rule an earlier run left (a crash): removed; nothing listens until it is turned on
     // the uplink learns our fetch uid at start (its 5 s rescan), before anyone signs in
     if (this.childFetch && this.fetchUid === null) { try { this.fetchUid = pickFetchUid(this.opts); } catch (e) { this.log('internet uid: ' + e.message); } }
     this.timers.push(setInterval(() => this.guard(() => this.watchdog()), 1000));
     this.timers.push(setInterval(() => this.guard(() => this.keepWarm()), this.opts.tickMs));
     this.timers.push(setInterval(() => this.guard(() => this.lockSocket()), this.opts.tickMs));   // a reinstall can change the app's uid
+    this.timers.push(setInterval(() => this.guard(() => this.relays.forEach((r) => r.lock())), this.opts.tickMs));   // (Fuel Log's too)
     this.ytdlpNext = Date.now() + this.opts.ytdlpFirstMs;
     this.timers.push(setInterval(() => this.guard(() => this.ytdlpTick()), this.opts.tickMs));
     this.timers.push(setInterval(() => this.guard(() => this.downloadTick()), this.opts.tickMs));
@@ -1966,12 +1969,32 @@ Daemon.prototype.listen = function () {
 // the uid MainApp's registry gives RideTube's app (apps/jap_ridetube.json userId), null if it cannot be read or is
 // not an app's: an integer (or all-digit string) inside MainApp's app uid ranges (unchecked while those are unknown),
 // never the fetch uid
-Daemon.prototype.appUid = function () {
-    const f = path.join(this.opts.oapRoot, 'oap_12201', 'data', 'apps', 'jap_ridetube.json');
+Daemon.prototype.appUid = function () { return this.appUidOf('jap_ridetube'); };
+// the same for another app of the MGU Store's (relay.js: Fuel Log): apps/<id>.json userId, checked the same way
+Daemon.prototype.appUidOf = function (appId) {
+    if (!/^[a-z][a-z0-9_]{1,63}$/.test(appId)) return null;
+    const f = path.join(this.opts.oapRoot, 'oap_12201', 'data', 'apps', appId + '.json');
     const e = this.regOk(f) ? readJson(f) : null;
     const v = e && e.userId;
     const u = typeof v === 'number' || typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : NaN;
     return this.okAppUid(u) ? u : null;
+};
+// ---- the relay for another app's sync (relay.js; 0.6.1): where the bridge can send (on the car, or a test's request)
+Daemon.prototype.startRelays = function () {
+    if (!this.bridgeWanted()) return;
+    const R = require('./relay.js');
+    this.relays = R.APPS.map((a) => {
+        const r = new R.Relay({
+            log: (l) => this.log(l), app: a.app, url: this.opts.relayUrls && this.opts.relayUrls[a.app] || a.url,
+            sock: path.join(path.dirname(this.opts.sock), a.name), ua: 'jap-ridetube-d/' + VERSION + ' relay',
+            // never RideTube's own uid, nor the fetch / phone remote uids (okAppUid)
+            uid: () => { const u = this.appUidOf(a.app); return u !== null && u !== this.lastAppUid && u !== this.appUid() ? u : null; },
+            request: (m, u, h, b, t) => (this.opts.bridgeRequest ? this.opts.bridgeRequest(m, u, h, b, t) : this.bridgeRequest(m, u, h, b, t)),
+            chown: this.opts.relayChown || null
+        });
+        r.start();
+        return r;
+    });
 };
 Daemon.prototype.okAppUid = function (u) {
     const cfg = this.appRanges();
@@ -4990,6 +5013,7 @@ Daemon.prototype.close = async function () {
     this.spare = this.extracting = this.ytdlpRun = null;
     this.account.close();
     this.bridge.close();
+    this.relays.forEach((r) => r.close());
     if (this.bridgeChild) { try { this.bridgeChild.child.kill('SIGKILL'); } catch (e) { /* gone */ } this.bridgeChild = null; }
     const rc = this.rc.close();   // the phone remote off and its rule removed, alongside the audio release (4 s exit)
     await Promise.all([this.stop(null), this.stopDownload(), this.stopPull(), practiceReleased]);
