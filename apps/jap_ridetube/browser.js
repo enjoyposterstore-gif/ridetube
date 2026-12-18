@@ -41,8 +41,8 @@ const SITES = [
     ['OK Видео', 'https://ok.ru/video', '#ee8208'],
     ['Дзен', 'https://dzen.ru/video', '#6b6b6b'],
     ['Смотрим', 'https://smotrim.ru/', '#d0021b'],
-    ['Vimeo', 'https://vimeo.com/', '#17a2d6'],
-    ['Википедия', 'https://ru.wikipedia.org/', '#7a7a7a'],
+    ['Kinogo', 'https://kinogo.no/', '#f08c00'],
+    ['Rezka', 'https://rezka.ag/', '#2e8b57'],
     ['Яндекс', 'https://ya.ru/', '#fc3f1d'],
 ];
 const COLORS = ['#e53935', '#8e24aa', '#3949ab', '#039be5', '#00897b', '#7cb342', '#fb8c00', '#6d4c41'];

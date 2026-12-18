@@ -31,6 +31,8 @@
  *                    preparing, paused, driving or no picture: it stays, with the "Preparing... N %" ring.
  *                    0.7.13: preparing, parked: a lane racer under the controls (game.js), the progress in a corner;
  *                    the steering wheel's rocker or a tap moves the car (driving: the ring as before).
+ *                    0.7.14: the race on every load, at any speed ("Road trip": locations, forks, tunnels, the M
+ *                    boost); driving, its autopilot drives it and the rocker / a tap keep their own jobs.
  *                    0.7.12: a computer's video or a web page's: no Ask, Comments or Learn English (nothing of
  *                    YouTube is there for them), a web video no Download (OWN_RE, WEB_RE).
  *                    The controller pushed left goes back to the list (the HMI's BACK key closes the screen).
@@ -189,11 +191,12 @@ mgu.run({
             fs.renameSync(tmp, dictionaryPath);
             words = updated;
         }
-        // (0.7.13) the race shown while a video prepares (game.js): parked only, where the kit runs the screen (drawFull)
+        // (0.7.13) the race shown while a video prepares (game.js), where the kit runs the screen (drawFull); (0.7.14)
+        // shown at any speed, played only parked: driving, its autopilot drives and the rocker / a tap do their own jobs
         const race = require('./game')({ file: path.join(ctx.dataDir, 'race.json'), log });
         let raceAt = 0, raceTouch = false;   // raceAt: the last frame that drew it; raceTouch: a finger that went to it
-        const raceWanted = () => mode === 'player' && model.state === 'preparing' && model.connected && !!model.id && !parked.moving();
-        const raceOn = () => raceWanted() && Date.now() - raceAt < 500;
+        const raceWanted = () => mode === 'player' && model.state === 'preparing' && model.connected && !!model.id;
+        const raceOn = () => raceWanted() && !parked.moving() && Date.now() - raceAt < 500;
         const practice = require('./practice')({ words: () => words, hasKey: () => model.gemini,
             hasRemote: () => model.can('remote'), openRemote: () => { show('remote'); remote.refresh(); },
             available: () => model.can('practice'), send: (m) => ctl.send(m), redraw: () => { dirty = true; kick(); },
@@ -1860,11 +1863,11 @@ mgu.run({
             cv.xf(s, 0, 0);
             const LX = HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
-            // (0.7.13) preparing, parked: the race under the controls, the progress in its corner (no ring); drawn
-            // every frame while it shows (dirty: the loop's next frame comes at once)
+            // (0.7.13) preparing: the race under the controls, the progress in its corner (no ring); drawn every
+            // frame while it shows (dirty: the loop's next frame comes at once); (0.7.14) driving: its autopilot
             const racing = raceWanted();
             if (racing) {
-                race.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red,
+                race.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red, locked: parked.moving(),
                     text: model.retry ? prepText() : 'Видео загружается · ' + Math.round(model.pct || 0) + ' %' });
                 raceAt = Date.now(); dirty = true;
             }
@@ -1950,7 +1953,7 @@ mgu.run({
             else if (!gpu()) mid = translate('The picture needs the GPU renderer (mgu-render) - the sound plays');
             else if (live && !videoShown) mid = translate('Starting the picture...');
             if (model.state === 'preparing') {
-                if (!racing) {   // (driving: the ring)
+                if (!racing) {   // (not connected or no id yet: the ring)
                     const p = Math.max(0, Math.min(100, model.pct || 0));
                     cv.circle(cx, cy, 56, '#00000099');
                     cv.arc(cx, cy, 44, 52, 0, 360, '#ffffff26');

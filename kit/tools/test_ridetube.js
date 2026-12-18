@@ -2421,18 +2421,21 @@ const BIG_A = '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgoKC8oL
 const BIG_B = '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgoKC8oLzc3Nzc3N0E8QUNDQ0FBQUFDQ0NISEhVVVVISEhDQ0hIUFBVVVxfXFdXVVdfX2RkZHh4c3OMjJGsrM//xABMAAEBAQAAAAAAAAAAAAAAAAAABwgBAQAAAAAAAAAAAAAAAAAAAAAQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAG4BWADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCfgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//2Q==';
 // 0.7.13: the race while a video prepares (game.js). The module: a press starts a run, a car in our lane crashes it, the
 // best kept in its file; presses wait 0.9 s after a crash; a tap left of the car goes left; not drawn for 3 s: afresh.
-// The player, parked: the race under its controls, the progress in a corner (no ring); the rocker moves the car (the
-// service hears nothing: no skip, no seek), a tap on the road too, a tap on Close still closes; driving: the ring
+// 0.7.14 ("Road trip"): before a press the autopilot drives (traffic too); the M boost goes through a car (+200); a fork
+// taken in the closed middle lane ends on the cushion; a side taken leads to that side's location; driving (locked):
+// the autopilot takes the run over, its score banked.
+// The player: the race under its controls at any speed, the progress in a corner (no ring); parked, the rocker moves the
+// car (the service hears nothing: no skip, no seek), a tap on the road too, a tap on Close still closes; driving: the
+// autopilot, the rocker and a tap the player's again
 function raceUnit() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'race-')), file = path.join(dir, 'race.json');
-    let T = 1e6, seed = 3;
+    let T = 1e6, seed = 3, locked = false;
     const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
     const { Recorder } = require('../runtime/record');
     const game = require('../../apps/jap_ridetube/game.js')({ file, now: () => T, rand });
-    const run = (ms) => { for (let t = 0; t < ms; t += 16) { T += 16; game.draw(new Recorder(1600, 600), 1600, 600, { left: 70, pct: 40, text: 'x' }); } };
+    const run = (ms) => { for (let t = 0; t < ms; t += 16) { T += 16; game.draw(new Recorder(1600, 600), 1600, 600, { left: 70, pct: 40, text: 'x', locked }); } };
     run(500);
-    assert.strictEqual(game.state().mode, 'attract', 'before a press: the car cruises alone');
-    assert.strictEqual(game.state().cars, 0, 'no traffic');
+    assert.deepStrictEqual([game.state().mode, game.state().lane], ['demo', 1], 'before a press: the autopilot drives');
     game.press(1); run(300);
     assert.deepStrictEqual([game.state().mode, game.state().lane], ['run', 2], 'a press: a run, a lane right');
     assert.ok(Math.abs(game.state().x - 3.6) < 0.2, 'the car moved there: ' + game.state().x);
@@ -2449,10 +2452,31 @@ function raceUnit() {
     assert.strictEqual(game.state().mode, 'crash', 'a press right after: nothing');
     run(900); game.press(-1); run(100);
     assert.deepStrictEqual([game.state().mode, game.state().score < sc], ['run', true], 'later: another run, its own score');
+    // the M boost: through a car in the way, +200
+    const b0 = game.state().score;
+    game.test.boost(); game.test.block(); run(500);
+    assert.ok(game.state().mode === 'run' && game.state().score >= b0 + 200, 'boosted: through the car: ' + JSON.stringify(game.state()));
+    run(5000);
+    // a fork in the middle lane (closed): the cushion
+    const G = game.test.peek();
+    G.lane = 1; G.x = 0; G.boost = 0; game.test.fork(60); run(4000);
+    assert.deepStrictEqual([game.state().mode, G.why], ['crash', 'В отбойник!'], 'the middle lane at a fork: the cushion');
+    // the left lane: the left branch, its location next
+    run(1000); game.press(-1); run(100);
+    const G2 = game.test.peek(), st = game.test.stages().slice(-1)[0];
+    G2.lane = 0; G2.x = -3.6; game.test.fork(60); run(6000);
+    const next = game.test.stages().filter((s) => s.k === st.k + 1)[0];
+    assert.ok(game.state().mode === 'run' && st.side === -1 && next && next.loc === st.dests[0],
+        'the left branch: its location next: ' + JSON.stringify([game.state(), st.side, st.dests, next && next.loc]));
+    // driving: the autopilot takes it over, the run banked
+    const s1 = game.state().score;
+    locked = true; run(300);
+    assert.ok(game.state().mode === 'demo' && game.best() >= s1, 'driving: the autopilot, the run banked: ' + game.best());
+    locked = false;
     T += 4000; run(50);
-    assert.strictEqual(game.state().mode, 'attract', 'not drawn for 4 s (another video): afresh');
+    assert.deepStrictEqual([game.state().mode, game.state().stage], ['demo', 0], 'not drawn for 4 s (another video): afresh');
     const again = require('../../apps/jap_ridetube/game.js')({ file, now: () => T, rand });
-    assert.strictEqual(again.best(), sc, 'the best read back');
+    assert.strictEqual(again.best(), game.best(), 'the best read back');
     fs.rmSync(dir, { recursive: true, force: true });
 }
 async function raceFrames(x) {
@@ -2485,11 +2509,15 @@ async function raceFrames(x) {
     disp._touch(1, 400, 470); disp._touch(3, 400, 470);
     await sleep(50); await drawn();
     assert.ok(has('км/ч') && tgt('ov:close'), 'a tap on the road: still racing: ' + texts.join('|'));
-    // driving: the ring again, no race
+    // driving: the race goes on, its autopilot drives (no run, no ring); a tap on the road is the player's again
     speed(50 * 64);
-    await shows(() => has('30%') && has('Preparing... 30 %') && !has('км/ч'), 'driving: the ring');
+    await shows(() => has('Автопилот · порулить можно на стоянке') && !has('км/ч'), 'driving: the autopilot');
+    assert.ok(has('Видео загружается · 30 %') && !has('30%') && !has('Preparing... 30 %'), 'driving: the progress in its corner, no ring');
+    disp._touch(1, 400, 470); disp._touch(3, 400, 470);
+    await sleep(100); await drawn();
+    assert.ok(!has('км/ч'), 'driving: a tap does not start a run: ' + texts.join('|'));
     speed(0);
-    await shows(() => has('км/ч') || has(ASK), 'parked again: the race');
+    await shows(() => (has('км/ч') || has(ASK)) && !has('Автопилот · порулить можно на стоянке'), 'parked again: the race to play');
     // the video ready: the player as before
     d.send({ ev: 'state', state: 'playing', id: 'RACEVIDEO01', title: 'Race test' }); d.send({ ev: 'time', elapsed: 1000, total: 60000 });
     await shows(() => !has('км/ч') && !has(ASK) && !has('Видео загружается · 30 %'), 'ready: no race');
@@ -2502,7 +2530,7 @@ async function raceFrames(x) {
     await until(() => d.cmds('stop').length + d.cmds('close').length > nClose, 2000, 'Close sent');
     d.send({ ev: 'state', state: 'idle' });
     await sleep(100); await drawn();
-    console.log('ok   race (0.7.13): parked, while a video prepares: the race under the controls, the progress in a corner; the rocker and a tap steer (nothing to the service); driving: the ring; the best kept');
+    console.log('ok   race (0.7.14): while a video prepares: the race under the controls, the progress in a corner; parked, the rocker and a tap steer (nothing to the service); driving: its autopilot; the boost, the forks, the locations; the best kept');
 }
 async function browserFrames(x) {
     const { hu, d, disp, drawn, texts, file, speed } = x;
