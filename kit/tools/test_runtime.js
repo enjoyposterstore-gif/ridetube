@@ -603,6 +603,25 @@ test('touch area: the left edge is the app\'s only when every touch-routing rend
     assert.strictEqual(rendererArea(id7.concat(['-s', 'touch_area=0,0,1920,720']), 1920, read(), 720), 'full', 'the whole screen, height checked');
     assert.strictEqual(area(store('/c/off.conf')), 'off', 'touch = 0');
     assert.strictEqual(area(store('/c/off.conf'), 'touch = 1\n'), 'clipped', 'touch = 0, the local conf turns it on (auto)');
+    // "auto" is the whole screen from mgu-render 0.6.25 on: its conf's comment says so (the shipped texts), else its version
+    const conf = (c) => '# Where apps may claim, x,y,w,h; auto: ' + c + '\ntouch_area = auto\n';
+    Object.assign(files, {
+        '/o/mgu-render.conf': conf('84,0,1836,720 on 1920x720 (right of the back column, title'), '/o/component.json': '{"id":"mgu-render","version":"0.6.24"}',
+        '/n/mgu-render.conf': conf('0,0,1920,720 on 1920x720 (the whole screen: what nobody claims,'),
+        '/v/mgu-render.conf': 'touch_area = auto\n', '/v/component.json': '{"id":"mgu-render","version":"0.7.0"}',
+        '/w/mgu-render.conf': 'touch_area = auto\n', '/w/component.json': '{"id":"mgu-render","version":"0.6.24"}',
+        '/j/mgu-render.conf': 'touch_area = auto\n', '/j/component.json': 'not json',
+        '/n2/mgu-render.conf': conf('0,0,1920,720 on 1920x720 (the whole screen: what nobody claims,').replace('= auto', '= 84,0,1836,720'),
+    });
+    const at = (d, local) => area(store(d + '/mgu-render.conf'), local);
+    assert.strictEqual(at('/o'), 'clipped', 'auto in 0.6.24: the back column is the HMI\'s');
+    assert.strictEqual(at('/n'), 'full', 'auto from 0.6.25: the whole screen');
+    assert.strictEqual(at('/n', 'touch_area = auto\n'), 'full', 'the local conf auto too');
+    assert.strictEqual(at('/n', 'touch_area = 84,0,1836,720\n'), 'clipped', 'the local conf narrows it');
+    assert.strictEqual(at('/n', 'EACCES'), 'clipped', 'a local conf the app may not read');
+    assert.strictEqual(at('/n2'), 'clipped', 'an area set in the conf goes before auto');
+    assert.deepStrictEqual([at('/v'), at('/w'), at('/j')], ['full', 'clipped', 'clipped'], 'no comment: by the version beside it');
+    assert.strictEqual(rendererArea(store('/n/mgu-render.conf'), 2880, read(), 960), 'clipped', 'iDrive 8: auto is not the whole screen');
     const both = (a, b, local) => leftEdge(1920, () => [a, b], read(local)).full;
     assert.strictEqual(both(store('/c/full.conf'), id7.concat(['-s', 'touch_area=0,0,1920,720'])), true, 'both full');
     assert.strictEqual(both(store('/c/full.conf'), id7), false, 'one renderer at auto');

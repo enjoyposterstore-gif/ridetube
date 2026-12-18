@@ -2521,6 +2521,14 @@ async function raceFrames(x) {
     // the video ready: the player as before
     d.send({ ev: 'state', state: 'playing', id: 'RACEVIDEO01', title: 'Race test' }); d.send({ ev: 'time', elapsed: 1000, total: 60000 });
     await shows(() => !has('км/ч') && !has(ASK) && !has('Видео загружается · 30 %'), 'ready: no race');
+    // (0.7.16) the HMI's home and back arrow over the video: only while its back column is the HMI's
+    { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, op = P.polyline, pl = disp.place, tx = pl.touchX;
+      let arrows = 0, at = 2000;
+      P.polyline = function (pts) { if (pts.length === 3 && pts[1][0] === 46 && pts[1][1] === 398) arrows++; return op.apply(this, arguments); };
+      const frame = async (x0) => { pl.touchX = x0; d.send({ ev: 'time', elapsed: at += 1000, total: 60000 }); await sleep(50); arrows = 0; texts.length = 0;
+        for (let k = 0; k < 20 && !texts.length; k++) { await sleep(50); await hu.loopFn(); } assert.ok(texts.length, 'the player drawn anew'); return arrows; };
+      try { assert.ok(await frame(84) > 0, 'the column is the HMI\'s: its arrow'); assert.strictEqual(await frame(0), 0, 'the whole screen the app\'s: no arrow'); }
+      finally { P.polyline = op; pl.touchX = tx; } }
     // preparing again, Close: closed (a tap on a control is the control's)
     d.send({ ev: 'state', state: 'preparing', pct: 5, id: 'RACEVIDEO02', title: 'Race two' });
     await shows(() => has(ASK) || has('км/ч'), 'another video preparing: the race');

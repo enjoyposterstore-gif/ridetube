@@ -1,9 +1,9 @@
 'use strict';
 /**
  * Can an app's claims reach the screen's left edge? The renderers (the Store's mgu-render, and idrive7-renderd, the
- * same program) divert a tap to the app only inside their touch_area; its default on iDrive 7 ("auto") leaves the
- * HMI's back column (x < 84) to the HMI, which closes the app when touched there. No message says the area, so it
- * is read the way the renderer reads it: -c FILE and -s key=value in order; the local conf, read last by some builds
+ * same program) divert a tap to the app only inside their touch_area. Its default on iDrive 7 ("auto") left the
+ * HMI's back column (x < 84) to the HMI, which closes the app when touched there; from mgu-render 0.6.25 on it is the
+ * whole screen (wideAuto). No message says the area, so it is read the way the renderer reads it: -c FILE and -s key=value in order; the local conf, read last by some builds
  * only, may narrow it but never widens it. Every renderer that
  * routes touch must give the whole width; one unknown or unreadable counts as not (the app then keeps out of x < 84).
  */
@@ -22,6 +22,19 @@ function confKeys(text) {
     return o;
 }
 
+/**
+ * Is "auto" the whole iDrive 7 screen in the renderer this conf came with? mgu-render says so in the conf's own comment
+ * ("auto: 0,0,1920,720 on 1920x720"; up to 0.6.24 "auto: 84,0,1836,720"); without that comment, its version beside it.
+ */
+function wideAuto(file, text, read) {
+    const c = /\bauto:\s*(\d+),\d+,\d+,\d+ on 1920x720/.exec(text);
+    if (c) return Number(c[1]) === 0;
+    let j = null;
+    try { j = JSON.parse(read(file.replace(/[^/]*$/, 'component.json'))); } catch (e) { return false; }
+    const v = j && j.id === 'mgu-render' && /^(\d+)\.(\d+)\.(\d+)/.exec(String(j.version));
+    return !!v && Number(v[1]) * 1e6 + Number(v[2]) * 1e3 + Number(v[3]) >= 6025;   // 0.6.25
+}
+
 /** "0,0,1920,720" -> [0, 0, 1920, 720]; "auto" or anything else -> null (spaces inside a number too, as sscanf). */
 function rect(v) {
     const m = /^(-?\d+)\s*,\s*(-?\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/.exec(String(v || '').trim());
@@ -34,14 +47,14 @@ function rect(v) {
  * absent, or undefined when it can't be read (the renderer is root, the app is not).
  */
 function rendererArea(argv, width, read, height) {
-    let area = 'auto', touch = '1', local = LOCAL, bad = false;
+    let area = 'auto', touch = '1', local = LOCAL, bad = false, wide = false;
     const apply = (o) => {
         if (o.touch_area !== undefined) area = o.touch_area;
         if (o.touch !== undefined) touch = o.touch;
         if (o.local_conf !== undefined) local = o.local_conf;
     };
     for (let i = 1; i < argv.length; i++) {
-        if (argv[i] === '-c' && i + 1 < argv.length) { const t = read(argv[++i]); if (typeof t !== 'string') bad = true; else apply(confKeys(t)); }
+        if (argv[i] === '-c' && i + 1 < argv.length) { const f = argv[++i], t = read(f); if (typeof t !== 'string') bad = true; else { apply(confKeys(t)); wide = wideAuto(f, t, read); } }
         else if (argv[i] === '-s' && i + 1 < argv.length) { const kv = argv[++i], k = kv.split('=')[0].trim(); const o = {}; o[k] = kv.slice(k.length + 1); apply(o); }
     }
     // the local conf comes last in the renderers that read it (not every build does: then it must not narrow the area either)
@@ -51,7 +64,7 @@ function rendererArea(argv, width, read, height) {
     // off only when no reading turns it on (touch = 0 there, and the local conf, if it says, agrees)
     if (Number(touch) === 0 && (lk.touch === undefined || Number(lk.touch) === 0)) return 'off';
     if (bad) return 'clipped';
-    const full = (v) => { const r = rect(v); return !!r && r[0] <= 0 && r[0] + r[2] >= width && r[1] <= 0 && (!height || r[1] + r[3] >= height); };
+    const full = (v) => { if (wide && width === 1920 && String(v).trim() === 'auto') return true; const r = rect(v); return !!r && r[0] <= 0 && r[0] + r[2] >= width && r[1] <= 0 && (!height || r[1] + r[3] >= height); };
     if (!full(area)) return 'clipped';
     if (lk.touch_area !== undefined && !full(lk.touch_area)) return 'clipped';
     return 'full';

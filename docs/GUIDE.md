@@ -36,6 +36,9 @@ the car, over the car's own internet connection:
 Since 0.4.0 this source carries
 `jap-node22` itself (the same file as `JustAnotherPU/mgu-apps` publishes), so you no longer need to add mgu-apps.
 
+Since YouTube 0.7.16 the rail takes the screen's left edge by itself with `mgu-render` 0.6.25 or newer, so most cars
+no longer need the tool below.
+
 Optional, on iDrive 7: Full-width touch (`mgu-render-id7-touch`, from this source) lets RideTube use the strip
 at the screen's left edge where the car's back arrow usually is, for a wider rail and tiles. Without it RideTube
 keeps out of that strip. Health check's width row says which one you have.

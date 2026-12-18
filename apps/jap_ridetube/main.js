@@ -2058,7 +2058,7 @@ mgu.run({
             }
             if (pane) drawPane(cv, SW, FW - SW, SH, tg, learning ? runLearn : run, s);
             if (barT) barT();
-            hmiIcons(cv);
+            if (!cv.place || cv.place.touchX !== 0) hmiIcons(cv);   // (0.7.16) the whole screen the app's: a tap there would not reach the HMI
         }
         // the side pane at x0, w wide: its title and a close button, then its lines from paneTop (Ask: YouTube's "Ask
         // Gemini" line under them); the knob turned on it or a finger moving it scrolls it, a tap on an error asks again
