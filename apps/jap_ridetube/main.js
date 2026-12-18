@@ -1172,7 +1172,14 @@ mgu.run({
             // under the HMI's tabs they start below them, as before
             const n = items.length, pitch = cv.own ? Math.min(100, (bottom - 24) / n) : Math.min(100, (bottom - 156) / (n - 1));
             const panel = cv.own && RX > 0, left = 16 + RX, wide = panel ? RAIL_ITEM : 92, inner = panel ? '#1b1b1b' : C.bg;
-            if (panel) { cv.fillRect(0, 0, RAIL_W, bottom, '#161616'); cv.fillRect(RAIL_W - 1, 0, 1, bottom, '#242424'); }
+            if (panel) {
+                cv.fillRect(0, 0, RAIL_W, bottom, '#161616'); cv.fillRect(RAIL_W - 1, 0, 1, bottom, '#242424');
+                // (0.7.15) left of it the HMI's back column (a tap there is the HMI's and leaves the app): the page's
+                // black with the HMI's home and back arrow, as over the video - not an empty band of the panel
+                const col = RX + 12;   // (inset(): RX is the column + 4 - 16)
+                cv.fillRect(0, 0, col, bottom, '#000000'); cv.fillRect(col - 1, 0, 1, bottom, '#242424');
+                hmiIcons(cv);
+            }
             items.forEach(([m, name, glyph], i) => {
                 const cx = left + wide / 2, cy = cv.own ? 12 + Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : inner, c = on ? '#ffffff' : C.dim;
                 const height = Math.min(84, pitch - 6), top = cy + 4 - height / 2;

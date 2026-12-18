@@ -2786,6 +2786,26 @@ async function wp12Frames(x) {
     d.send({ ev: 'feed', which: 'wl', items: vids('LATER', 6) });
     await sleep(80); await settle();
     snap(hu, 'home');
+    if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-full');
+    // (0.7.15) the HMI's back column left of the rail: its home and back arrow drawn there (no empty band), the rail's
+    // entries right of it; with the whole screen the app's (Full-width touch) neither
+    { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, op = P.polyline, pl = disp.place, tx = pl.touchX;
+      let arrows = 0;
+      P.polyline = function (pts) { if (pts.length === 3 && pts[1][0] === 46 && pts[1][1] === 398) arrows++; return op.apply(this, arguments); };
+      const rail = () => disp.pageTargets.filter((t) => /^rail:/.test(t.key));
+      const frame = async () => {   // (Home drawn anew: from History, as nothing redraws a page that did not change)
+        speed(0); disp.pageTargets.find((t) => t.key === 'rail:hist').run(); await settle();
+        arrows = 0; hu.handlers.BTN_HOME(); await settle(); };
+      try {
+        pl.touchX = 84; await frame();
+        assert.ok(arrows > 0, 'the back column kept by the HMI: its arrow drawn');
+        assert.ok(rail().length && rail().every((t) => t.x * pl.scale >= 84), 'the rail right of the column: ' + rail().map((t) => t.x));
+        pl.touchX = 0; await frame();
+        assert.strictEqual(arrows, 0, 'Full-width touch: no column, no arrow');
+        assert.ok(rail().every((t) => t.x * pl.scale < 84), 'the rail at the edge: ' + rail().map((t) => t.x));
+        if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-fullwidth');
+      } finally { P.polyline = op; pl.touchX = tx; }
+      await frame(); }
     // Home: three shelves (two of them past the screen's edge), Watch later, the rail
     const home = await sweep('Home', ['rail:search', 'rail:hist', vid('HOMEA', 8), vid('HOMEB', 8), vid('HOMEC', 4)]);
     // the knob goes tile to tile from its first turn: no page-wide scroll place, so no frame round the page
