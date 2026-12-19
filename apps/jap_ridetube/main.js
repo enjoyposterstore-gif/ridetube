@@ -29,10 +29,8 @@
  *                    +10 s (held: previous / next video) (middle), the progress bar with the times (bottom). A tap or the controller shows
  *                    it; it hides 4 s later while the picture plays (a tap beside the controls hides it at once);
  *                    preparing, paused, driving or no picture: it stays, with the "Preparing... N %" ring.
- *                    0.7.13: preparing, parked: a lane racer under the controls (game.js), the progress in a corner;
- *                    the steering wheel's rocker or a tap moves the car (driving: the ring as before).
- *                    0.7.14: the race on every load, at any speed ("Road trip": locations, forks, tunnels, the M
- *                    boost); driving, its autopilot drives it and the rocker / a tap keep their own jobs.
+ *                    While preparing: Road trip (game.js) under the controls with progress in a corner.
+ *                    A tap or the steering wheel's rocker starts the run and changes lanes.
  *                    0.7.12: a computer's video or a web page's: no Ask, Comments or Learn English (nothing of
  *                    YouTube is there for them), a web video no Download (OWN_RE, WEB_RE).
  *                    The controller pushed left goes back to the list (the HMI's BACK key closes the screen).
@@ -191,12 +189,11 @@ mgu.run({
             fs.renameSync(tmp, dictionaryPath);
             words = updated;
         }
-        // (0.7.13) the race shown while a video prepares (game.js), where the kit runs the screen (drawFull); (0.7.14)
-        // shown at any speed, played only parked: driving, its autopilot drives and the rocker / a tap do their own jobs
+        // The loading game only receives input while visible in drawFull.
         const race = require('./game')({ file: path.join(ctx.dataDir, 'race.json'), log });
         let raceAt = 0, raceTouch = false;   // raceAt: the last frame that drew it; raceTouch: a finger that went to it
         const raceWanted = () => mode === 'player' && model.state === 'preparing' && model.connected && !!model.id;
-        const raceOn = () => raceWanted() && !parked.moving() && Date.now() - raceAt < 500;
+        const raceOn = () => raceWanted() && Date.now() - raceAt < 500;
         const practice = require('./practice')({ words: () => words, hasKey: () => model.gemini,
             hasRemote: () => model.can('remote'), openRemote: () => { show('remote'); remote.refresh(); },
             available: () => model.can('practice'), send: (m) => ctl.send(m), redraw: () => { dirty = true; kick(); },
@@ -1871,10 +1868,10 @@ mgu.run({
             const LX = HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
             // (0.7.13) preparing: the race under the controls, the progress in its corner (no ring); drawn every
-            // frame while it shows (dirty: the loop's next frame comes at once); (0.7.14) driving: its autopilot
+            // frame while it shows (dirty: the loop's next frame comes at once)
             const racing = raceWanted();
             if (racing) {
-                race.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red, locked: parked.moving(),
+                race.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red,
                     text: model.retry ? prepText() : 'Видео загружается · ' + Math.round(model.pct || 0) + ' %' });
                 raceAt = Date.now(); dirty = true;
             }

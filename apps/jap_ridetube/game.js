@@ -2,9 +2,8 @@
 /**
  * game.js: the race shown while a video prepares, so the wait isn't a ring on black (0.7.13 "Night run"; 0.7.14 "Road
  * trip": six locations, forks that pick the next one, tunnels, bridges, exit ramps, hills, a G20 from behind, the M boost,
- * near misses). Only where the kit runs the screen (the GPU renderer: main.js drawFull). Shown however the car moves
- * (0.7.14): parked it plays (the steering wheel's rocker or a tap: main.js steer / onTouch); driving (opts.locked: main.js,
- * kit/parked's moving()) the autopilot drives it and nothing steers it - like every game of the kit, played only parked.
+ * near misses). Only where the kit runs the screen (the GPU renderer: main.js drawFull).
+ * A tap or the steering wheel's rocker starts the run and changes lanes (main.js steer / onTouch).
  *
  * The world, in stages: a location (LOCS: the night city, the Autobahn, the Alps, the coast, the canyon, neon) about a
  * kilometre long (the first 540 m) with its bends and hills (OutRun-like: 3 m slices drawn far to near, what stands on
@@ -18,8 +17,8 @@
  * the trapezoid tailpipes, the diffuser, the fin. Traffic: saloons, hatchbacks, SUVs, vans, coupes, in rows that always
  * leave a lane free; blue rings +100; the M boost (three stripes): 5 s faster, points doubled, cars in the way knocked
  * aside (+200); a late dodge past a car: +50 x the combo. The speed grows from 90 to 216 km/h in 44 s. A crash: a shake,
- * a red flash, sparks, the score; a press after 0.9 s goes on from there. Before the first press (and while driving) the
- * autopilot drives, the hint shows. The video ready, the player shows it at once: the run ends there, its score still
+ * a red flash, sparks, the score; a press after 0.9 s goes on from there.
+ * Before the first press the car waits at the start. The video ready, the player shows it at once: the run ends there, its score still
  * counted for the best (kept in o.file, {best}).
  *
  * Drawn in the caller's logical px (w x h, the current transform); time from o.now, randomness from o.rand (tests).
@@ -32,7 +31,7 @@ const fs = require('fs');
 const LANES = 3, LANE_W = 3.6, HALF = LANES * LANE_W / 2, MIDL = LANE_W / 2;
 const D0 = 2.6, DFAR = 150, SEG = 3, DP = 3.2;               // m: the near plane (the screen's foot), the far one, a slice, our rear
 const CAR_W = 1.9, CAR_L = 4.4, HIT_AHEAD = 2.0, HIT_BEHIND = 3.0;   // m: a car in our lane hits from 2 m ahead of our rear to 3 m behind it
-const V0 = 25, VMAX = 60, ACC = 0.8, VT = 12, CRUISE = 22;   // m/s: the start, the top, the gain a second, the traffic, the autopilot
+const V0 = 25, VMAX = 60, ACC = 0.8, VT = 12;   // m/s: the start, the top, the gain a second, the traffic
 const AGAIN_MS = 900;                                         // a crash: presses wait this long (a press meant for the lane doesn't restart)
 const GONE_MS = 3000;                                         // not drawn this long: the next draw starts afresh (another video)
 const BOOST_S = 5, BOOST_DV = 14;                             // the M boost: its seconds, its m/s more
@@ -199,7 +198,7 @@ module.exports = function racePage(o) {
         const len = k === 0 ? 540 : 840 + rnd() * 300, zf = Math.round((body + len) / SEG) * SEG;
         const others = LOC_KEYS.filter((x) => x !== loc), a = Math.floor(rnd() * others.length);
         let b = Math.floor(rnd() * (others.length - 1)); if (b >= a) b++;
-        const st = { k, loc, z0, body, zf, dests: [others[a], others[b]], side: 0, pick: rnd() < 0.5 ? 0 : 2, T0: zf + T_IN, T1: zf + T_IN + T_LEN,
+        const st = { k, loc, z0, body, zf, dests: [others[a], others[b]], side: 0, T0: zf + T_IN, T1: zf + T_IN + T_LEN,
             secs: [], bridges: [], exit: -1e9, bills: [], seed: Math.floor(rnd() * 1e9), weather: null, greeted: k === 0 };
         const L = LOCS[loc];
         if (L.weather && rnd() < L.weather[1]) st.weather = L.weather[0];
@@ -274,9 +273,9 @@ module.exports = function racePage(o) {
 
     /* ---------- the game ---------- */
     function fresh() {
-        g = { mode: 'demo', t: 0, x: 0, lane: 1, v: CRUISE, vb: 0, dist: 0, pts: 0, bonus: 0, coins: 0, score: 0, newBest: false,
+        g = { mode: 'ready', t: 0, x: 0, lane: 1, v: 0, vb: 0, dist: 0, pts: 0, bonus: 0, coins: 0, score: 0, newBest: false,
             cars: [], items: [], pops: [], sparks: [], rowIn: 1.0, banked: 0, bg: 0, crashAt: 0, flash: 0, shake: 0, why: '',
-            boost: 0, boostAt: -99, combo: 0, nmAt: -99, moveAt: -99, autoAt: 0, banner: null, paint: Math.floor(rnd() * PAINTS.length), wx: null, stages: [] };
+            boost: 0, boostAt: -99, combo: 0, nmAt: -99, moveAt: -99, banner: null, paint: Math.floor(rnd() * PAINTS.length), wx: null, stages: [] };
         g.stages.push(mkStage(0, -1e9, 0, LOC_KEYS[Math.floor(rnd() * LOC_KEYS.length)]));
     }
     // a run from where the car is: the score afresh, the next paint; cars just ahead go (the one hit drives on slower)
@@ -289,7 +288,7 @@ module.exports = function racePage(o) {
     function press(dir) {
         if (!g) return false;
         if (g.mode === 'crash') { if (now() - g.crashAt < AGAIN_MS) return true; start(); }
-        else if (g.mode === 'demo') start();
+        else if (g.mode === 'ready') start();
         const to = g.lane + (dir < 0 ? -1 : 1);
         if (laneOk(to, g.dist + DP)) { g.lane = to; g.moveAt = g.t; }
         return true;
@@ -334,22 +333,11 @@ module.exports = function racePage(o) {
         st.side = side;
         g.stages.push(mkStage(st.k + 1, st.T0, st.T1, st.dests[side < 0 ? 0 : 1]));
     }
-    // the autopilot (before the first press, driving): the fork's side early, away from a car ahead
-    function pilot() {
-        if (g.t - g.autoAt < 0.3) return;
-        const st = stageAt(g.dist), toF = st.side ? -1 : st.zf - g.dist;
-        const busy = (ln, a, b) => g.cars.some((c) => !c.gone && !c.hit && Math.abs(c.x - (ln - 1) * LANE_W) < 1.7 && c.z - g.dist > a && c.z - g.dist < b);
-        const want = toF > 0 && toF < 280 ? st.pick : g.lane;
-        if (want === g.lane && !busy(g.lane, DP - 2, DP + 30)) return;
-        const cand = want !== g.lane ? [g.lane + (want > g.lane ? 1 : -1)] : (rnd() < 0.5 ? [g.lane - 1, g.lane + 1] : [g.lane + 1, g.lane - 1]);
-        for (const ln of cand) if (laneOk(ln, g.dist + DP) && !busy(ln, DP - 4, DP + 22)) { g.lane = ln; g.autoAt = g.t; return; }
-    }
-    function step(dt, locked) {
+    function step(dt) {
+        if (g.mode === 'ready') return;
         const t = g.t += dt;
-        if (locked && g.mode !== 'demo') { bank(); g.mode = 'demo'; g.boost = 0; }   // driving: the autopilot takes it, the run ends
         if (g.mode === 'run') g.v = Math.min(VMAX, g.v + ACC * dt);
         else if (g.mode === 'crash') g.v = Math.max(0, g.v - 50 * dt);
-        else g.v += (CRUISE - g.v) * Math.min(1, dt * 2);
         g.boost = Math.max(0, g.boost - dt);
         g.vb += ((g.boost > 0 ? BOOST_DV : 0) - g.vb) * Math.min(1, dt * (g.boost > 0 ? 4 : 1.5));
         const v = g.v + g.vb;
@@ -357,13 +345,13 @@ module.exports = function racePage(o) {
         g.dist += v * dt;
         if (g.mode === 'run') g.pts += v * dt * (g.boost > 0 ? 2 : 1);
         if (g.mode !== 'crash') g.x += ((g.lane - 1) * LANE_W - g.x) * Math.min(1, dt * 12);
-        if (g.mode === 'demo') pilot();
         // the fork's nose: the lane taken picks the branch; the middle one meets the cushion
         const st = stageAt(g.dist);
         if (!st.side && st.zf - g.dist < DP + HIT_AHEAD) {
             let side = g.x < 0 ? -1 : 1;
             if (Math.abs(g.x) < CUSH + CAR_W / 2 - 0.15) {
-                if (g.mode === 'run') { crash(true); side = g.x <= 0 ? -1 : 1; } else side = st.pick === 0 ? -1 : 1;
+                if (g.mode === 'run') crash(true);
+                side = g.x <= 0 ? -1 : 1;
                 g.lane = side < 0 ? 0 : 2; g.x = (g.lane - 1) * LANE_W;    // (under the flash: on a branch)
             }
             commit(st, side);
@@ -972,7 +960,7 @@ module.exports = function racePage(o) {
     }
     function hud(cv, w, h, left, opts) {
         // bottom left: the speed and the score, under the M stripes; over it the boost's bar or the combo
-        if (g.mode !== 'demo') {
+        if (g.mode !== 'ready') {
             const x = left + 28, y = h - 24 - 112, cw = 340;
             cv.roundRect(x, y, cw, 112, 18, '#000000b0');
             cv.fillRect(x + 20, y + 14, 22, 5, '#81c4ff'); cv.fillRect(x + 42, y + 14, 22, 5, '#1c5fa0'); cv.fillRect(x + 64, y + 14, 22, 5, '#e7222e');
@@ -991,17 +979,13 @@ module.exports = function racePage(o) {
                 cv.text('Впритирку ×' + g.combo, x + 18, y - 21, 22, '#ffd27a', BOLD);
             }
         }
-        // the middle: the invitation (parked) or the autopilot's note (driving); a fork coming; a crash's score
+        // the middle: the invitation; a fork coming; a crash's score
         const mx = w / 2, my = h * 0.2, st = stageAt(g.dist), toF = st.side ? -1 : st.zf - g.dist;
-        if (g.mode === 'demo' && !opts.locked) {
+        if (g.mode === 'ready') {
             cv.roundRect(mx - 330, my, 660, 128, 24, '#000000b8');
             cv.text('Пока видео грузится — прокатимся?', mx, my + 50, 30, '#ffffff', { literal: true, font: 'bold', align: 'center' });
             hint(cv, 'кнопки на руле или касание экрана', mx, my + 98, 24, '#c8d2e6');
             if (best) cv.text('Рекорд ' + num(best), mx, my + 160, 22, '#aab4c8', { literal: true, align: 'center' });
-        } else if (g.mode === 'demo') {
-            const t = 'Автопилот · порулить можно на стоянке', pw = cv.textWidth(t, 24, LIT) + 56;
-            cv.roundRect(mx - pw / 2, my, pw, 52, 26, '#000000a8');
-            cv.text(t, mx, my + 35, 24, '#c8d2e6', { literal: true, align: 'center' });
         } else if (g.mode === 'crash') {
             const t = now() - g.crashAt;
             cv.roundRect(mx - 300, my, 600, 156, 24, '#000000c8');
@@ -1022,7 +1006,7 @@ module.exports = function racePage(o) {
         }
         // a new location: its name, big, for 3 s
         if (g.banner && g.t - g.banner.t < 3) {
-            const a = g.t - g.banner.t, al = clamp(Math.min(a / 0.3, (3 - a) / 0.5), 0, 1), by = g.mode === 'demo' && !opts.locked ? my + 200 : my + 74;
+            const a = g.t - g.banner.t, al = clamp(Math.min(a / 0.3, (3 - a) / 0.5), 0, 1), by = my + 74;
             cv.alpha(al);
             cv.text(g.banner.text.toUpperCase(), mx, by + 50, 54, '#ffffff', { literal: true, font: 'bold', align: 'center', spacing: 4 });
             for (let i = 0; i < 3; i++) cv.fillRect(mx - 90 + i * 60, by + 70, 60, 6, i === 0 ? '#81c4ff' : i === 1 ? '#1c5fa0' : '#e7222e');
@@ -1082,7 +1066,7 @@ module.exports = function racePage(o) {
         const t = now();
         if (!g || t - lastT > GONE_MS) { bank(); fresh(); lastT = t; }
         const dt = Math.min(0.05, Math.max(0, (t - lastT) / 1000));
-        step(dt, !!opts.locked);
+        step(dt);
         lastT = t;
         scene(cv, w, h, opts, dt);
     }
