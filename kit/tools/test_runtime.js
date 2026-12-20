@@ -628,6 +628,15 @@ test('touch area: the left edge is the app\'s only when every touch-routing rend
     assert.strictEqual(both(store('/c/off.conf'), id7.concat(['-s', 'touch_area=0,0,1920,720'])), true, 'one routes no touch');
     assert.strictEqual(leftEdge(1920, () => [], read()).full, false, 'no renderer seen');
     assert.strictEqual(leftEdge(1920, () => [store('/c/off.conf')], read()).full, false, 'none routes touch');
+    // (0.7.19) the app knows which renderer it is on: only that one's area says where its taps reach
+    const ST = '/run/mgu-render/render.sock', ID7 = '/run/mgu-renderd/renderd.sock', on = (sock, list, local) => leftEdge(1920, () => list, read(local), 720, sock).full;
+    assert.strictEqual(on(ST, [store('/n/mgu-render.conf'), id7]), true, 'on the Store\'s, an idrive7-renderd at its default beside it');
+    assert.strictEqual(on(ID7, [store('/n/mgu-render.conf'), id7]), false, 'on that one: its back column is the HMI\'s');
+    assert.strictEqual(on(ST, []), true, 'the Store\'s, not seen in /proc: its own default, the whole screen');
+    assert.strictEqual(on(ST, [store('/n/mgu-render.conf')], 'EACCES'), true, 'a local conf the app may not read: the same');
+    assert.strictEqual(on(ST, [store('/n/mgu-render.conf')], 'touch_area = 84,0,1836,720\n'), false, 'the local conf narrows it');
+    assert.strictEqual(on(ST, [store('/o/mgu-render.conf')]), false, 'an older one, its conf says the column is the HMI\'s');
+    assert.strictEqual(on(ID7, []), false, 'the community socket, nothing seen: not known');
 });
 
 (async () => {

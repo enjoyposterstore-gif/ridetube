@@ -10,7 +10,12 @@
  * moment after the picture: taken by scrolling there and back, the page's fixed parts hidden), so a finger or the knob
  * moves the picture at once and the page shows where it goes (not black) until the scrolled picture comes; asked with
  * img: the tiles' version held (img: true before the server says it has them: tl).
- * Typing (the HMI speller) only while parked; the voice button any time.
+ * Typing only while parked, on the page's own keyboard (0.7.19, keyboard.js): under the field last tapped, as the server
+ * says it took the focus (edit), or under the last tap with the keys button; no room under it: the picture goes up.
+ * The voice button any time.
+ * 0.7.19 the proxy button: the page through a free Russian proxy. The server finds them, tries several and goes on to the
+ * next by itself (its proxies.js); here the panel: how it goes, the next one, without one, new ones, the list to pick from.
+ * Asked as op open with an address of "mgu:px:..." (the car's service passes only the ops and fields it knows).
  *
  * The start page: the search / address field (Startpage: Google's results; Google refuses servers), the voice
  * button, back to the open page, the ready sites and the favourites (the star on a page adds it; a favourite's X,
@@ -20,12 +25,13 @@
  * video's id: 9 letters or digits and "__"), so it plays as uploads do. DRM (paid cinemas) and live streams: not.
  *
  *   const browser = require('./browser')({ model, log, send, redraw, flash, say, fit, clock, tri, C, W, H, X0, TOP,
- *       OFF, OFF2, focus, setImage, decode, file, moving, spell, toView, voice, play, visible });
+ *       OFF, OFF2, focus, setImage, decode, file, moving, voice, play, visible });
  *   browser.onMsg(m)              every daemon event (hello, browser)
  *   browser.draw(cv)              PAGES.browser
  *   browser.touch(phase, sx, sy)  ctx.onTouch: true when it took the gesture (one on the picture)
  *   browser.scroll(dy)            ctx.onScroll (the knob, the touchpad): false at the page's end
- *   browser.back()                the controller pushed left at the edge: the page's back, else the start page
+ *   browser.back()                the controller pushed left at the edge: the keyboard or the panel closed, the page's
+ *                                 back, else the start page
  *   browser.open(text)            an address or words to search (the field, the voice)
  *   browser.shown()               the page came on screen: the server asked what it shows, its long-poll on
  */
@@ -33,6 +39,8 @@ const fs = require('fs');
 
 const PIC = 2, UP = 3, DN = 4, MAX_H = 1000;      // the page's picture id, its tiles'; its height at most (bd.js: h <= 1000)
 const FAV_MAX = 18, POLL_WAIT = 20000, RETRY_MS = 4000, KNOB = 2;
+const PX = 'mgu:px:', PX_ID = /^(https?|socks[45]):\/\/([\d.]{7,15}:\d{1,5})$/;
+const LATE_MS = 4000;                             // a field that takes the focus this long after a tap: that tap's
 const VID_RE = /^[\w-]{11}$/, SID_RE = /^[A-Za-z0-9]{9}__$/;
 // the ready sites: [name, address, the colour of its letter]
 const SITES = [
@@ -75,7 +83,14 @@ module.exports = function browserPage(o) {
         tiles: null,      // the tiles uploaded: {tv, sy, boot, url, top, bottom, up: {off, w, h} | null, dn} (off: picture px)
         tilesIn: null, tilesT: null,   // tiles come, decoded one at a time
         favDel: null,     // a favourite's X pressed once: {url, until}
+        px: false,        // the server has proxies
+        panel: false, panelAuto: false,   // the proxies' panel shows; it goes when the page is there
+        tap: null,        // the last tap on the picture: {x, y (logical, as the page lies without the keyboard), at}
+        kb: null,         // the keyboard: {mode: 'page' | 'addr', x, y (the field's foot, logical)}
+        lift: 0,          // how far the picture is drawn up for it
+        typed: '', enter: false, typing: 0,   // typed, not sent yet; Enter after it; the seq on its way
     };
+    const kb = require('./keyboard')({ C, fit: o.fit, redraw: o.redraw, focus: o.focus });
     let seq = 0, favs = loadFavs(), scan = null;
     function cancelWatch() {
         if (scan) clearTimeout(scan.timer);
@@ -134,12 +149,89 @@ module.exports = function browserPage(o) {
                 v: num(m.v), boot: str(m.boot, 16), url: str(m.url, 4000), title: str(m.title, 300), loading: m.loading === true,
                 back: m.back === true, fwd: m.fwd === true, zoom: num(m.zoom) || 1.25, sy: num(m.sy), sh: num(m.sh),
                 watch: w ? { dur_s: typeof w.dur_s === 'number' ? w.dur_s : null, yt: typeof w.yt === 'string' && VID_RE.test(w.yt) ? w.yt : null } : null,
-                drm: m.drm === true, err: str(m.err, 200) || null, up: m.up !== false,
+                drm: m.drm === true, err: str(m.err, 200) || null, up: m.up !== false, edit: editOf(m.edit), proxy: proxyOf(m.proxy),
             };
+            if (m.proxy !== undefined) st.px = true;
+            if (st.panel && st.panelAuto && st.view.proxy && st.view.proxy.state === 'on') st.panel = st.panelAuto = false;
+            fields(v);
         }
         const p = st.pic;
         if (typeof m.jpeg === 'string' && m.jpeg && (!p || p.boot !== m.boot || num(m.sv) > p.sv)) picture(m);
         if (m.tiles && typeof m.tiles === 'object' && typeof m.tiles.tv === 'number' && typeof m.tiles.sy === 'number') tilesCome(m.tiles, str(m.boot, 16));
+    }
+    function editOf(e) {
+        if (!e || typeof e !== 'object') return null;
+        return { t: str(e.t, 12), v: str(e.v, 300), len: num(e.len), n: num(e.n), x: num(e.x), y: num(e.y), w: num(e.w), h: num(e.h) };
+    }
+    function proxyOf(p) {
+        if (!p || typeof p !== 'object') return null;
+        return { state: ['try', 'on', 'none'].indexOf(p.state) >= 0 ? p.state : 'off', id: PX_ID.test(p.id) ? p.id : null, n: num(p.n), of: num(p.of), host: str(p.host, 100),
+            searching: p.searching === true, checked: num(p.checked), total: num(p.total), up: num(p.up),
+            list: (Array.isArray(p.list) ? p.list : []).filter((x) => x && PX_ID.test(x.id)).slice(0, 40).map((x) => ({ id: x.id, ms: num(x.ms), site: typeof x.site === 'boolean' ? x.site : null })) };
+    }
+    const proxyOn = () => !!(st.view && st.view.proxy && st.view.proxy.state === 'on');
+    const proxyTries = () => !!(st.view && st.view.proxy && st.view.proxy.state === 'try');
+    function proxy(cmd) {
+        kb.hide(); st.kb = null;
+        if (ask('open', { url: PX + cmd })) st.error = null;
+    }
+
+    /* ---------- the keyboard ---------- */
+    // a new view: a field tapped (or one that took the focus a moment after a tap) opens it, the page left or another
+    // place tapped closes it. was: the view before
+    function fields(was) {
+        const v = st.view, e = v.edit, w = was && was.edit;
+        if (st.kb && st.kb.mode === 'page' && was && was.url !== v.url) { hideKeys(); return; }
+        const tapped = st.tap && Date.now() - st.tap.at < LATE_MS;
+        if (!tapped || st.start || st.panel) return;
+        // (the same tap's field, only moved by the page: what is typed stays)
+        if (e && (!w || w.n !== e.n)) { if (!st.kb || st.kb.mode === 'page' && st.kb.n !== e.n) keysFor(e); } else if (!e && w && st.kb && st.kb.mode === 'page') hideKeys();
+    }
+    function hideKeys() { kb.hide(); st.kb = null; st.typed = ''; st.enter = false; o.redraw(); }
+    function mayType() {
+        if (!o.moving()) return true;
+        o.flash('Набор текста — только на стоянке', 5000);
+        return false;
+    }
+    // for the page: under the field e (its foot, else the tap when the field is tall or not known)
+    function keysFor(e) {
+        if (!mayType()) return;
+        const a = st.area, p = st.pic;
+        let x = st.tap ? st.tap.x : a ? a.x + a.w / 2 : 0, y = st.tap ? st.tap.y + 30 : a ? a.y : 0;
+        if (e && a && p) {
+            const foot = a.y + (e.y + e.h) * a.h / p.h;
+            if (!st.tap || Math.abs(foot - st.tap.y) < 90) y = foot;
+            if (!st.tap) x = a.x + (e.x + e.w / 2) * a.w / p.w;
+        }
+        const secret = !!e && e.t === 'password';
+        st.typed = ''; st.enter = false;
+        st.kb = { mode: 'page', x, y, n: e ? e.n : null };
+        kb.show({ text: secret ? '*'.repeat(Math.min(60, e.len)) : e ? e.v : '', secret, type: e ? e.t : 'text', hint: e ? 'Текст для страницы' : 'Нажмите на поле на странице и печатайте',
+            put: (s) => { st.typed += s; sendTyped(); }, go: () => { st.enter = true; st.tap = null; kb.hide(); st.kb = null; sendTyped(); }, closed: () => { st.kb = null; st.tap = null; } });
+    }
+    // the letters as they come, one request at a time (their order kept): what came meanwhile goes together
+    function sendTyped() {
+        if (st.typing || (!st.typed && !st.enter)) return;
+        const text = st.typed.slice(0, 1000), rest = st.typed.slice(1000), enter = st.enter && !rest;
+        if (!ask('type', { text, enter })) { st.typed = ''; st.enter = false; return; }
+        st.typing = seq; st.typed = rest; if (enter) st.enter = false;
+    }
+    // for an address or a search: under the field, opened by Enter
+    function keysAddr(x, y) {
+        if (!mayType()) return;
+        st.panel = false;
+        st.kb = { mode: 'addr', x, y };
+        kb.show({ text: '', hint: 'Поиск или адрес сайта', enter: 'Открыть', put: () => {}, closed: () => { st.kb = null; },
+            go: () => { const t = kb.text.trim(); if (!t) return; kb.hide(); st.kb = null; page.open(t); } });
+    }
+    // the keyboard drawn inside area a, under its field; returns how far the page must go up to keep the field in sight
+    function drawKeys(cv, a) {
+        st.lift = 0;
+        if (!kb.on || !st.kb) return;
+        if (o.moving()) { setTimeout(() => { if (kb.on) { hideKeys(); mayType(); } }, 0); return; }
+        const z = kb.size(a), top = Math.max(a.y, Math.min(st.kb.y + 8, a.y + a.h - z.h)), x = Math.max(a.x, Math.min(a.x + a.w - z.w, st.kb.x - z.w / 2));
+        if (st.kb.mode === 'page') st.lift = Math.max(0, Math.min(a.h - 40, st.kb.y + 8 - top));
+        st.kb.at = { x, y: top, w: z.w };
     }
     const pixels = (im) => { const d = im.data; return (Buffer.isBuffer(d) ? d : Buffer.from(d.buffer, d.byteOffset, d.byteLength)).slice(0, im.width * Math.min(im.height, MAX_H) * 4); };
     function tilesCome(t, boot) {
@@ -219,6 +311,7 @@ module.exports = function browserPage(o) {
         if (m.code === 'drm') return 'Видео защищено (DRM): в машине его не показать';
         if (m.code === 'live') return 'Прямые трансляции пока не показываются';
         if (m.code === 'region') return 'Сайт ограничил доступ к видео для региона сервера';
+        if (m.code === 'direct') return 'Видео на странице есть, но без прокси сайт его не отдаёт: попробуйте следующий прокси';
         if (m.code === 'login') return 'Войдите на сайт для просмотра видео';
         if (m.code === 'no_video') return 'Видео не найдено: включите его на странице и нажмите ещё раз';
         return why(m);
@@ -264,11 +357,6 @@ module.exports = function browserPage(o) {
             return;
         }
         o.flash('Видео не найдено', 6000);
-    }
-    function typing(title, then) {
-        if (o.moving()) { o.flash('Набор текста — только на стоянке', 5000); return; }
-        o.spell(title).then((text) => { o.toView(); if (text && text.trim()) then(text.trim()); })
-            .catch((e) => { o.log.warn('speller: ' + (e.message || e)); o.flash('Клавиатура не открылась', 5000); o.toView(); });
     }
     function toggleFav() {
         const v = st.view;
@@ -340,13 +428,18 @@ module.exports = function browserPage(o) {
         cv.roundRect(X0, y, fw, fh, fh / 2, f ? '#ffffff' : C.ph);
         G.glass(cv, X0 + 40, y + fh / 2, f ? '#0f0f0f' : C.text);
         cv.text(o.fit(cv, 'Поиск Google или адрес сайта', 28, fw - 120, LIT), X0 + 78, y + 46, 28, f ? '#333333' : C.dim, LIT);
-        cv.target(X0, y, fw, fh, () => typing('Поиск или адрес', (t) => page.open(t)), 'br:field', fh / 2);
+        const fy = y + fh;
+        cv.target(X0, y, fw, fh, () => keysAddr(X0 + fw / 2, fy), 'br:field', fh / 2);
         f = F === 'br:mic';
         const mx = right - micW / 2;
         cv.circle(mx, y + fh / 2, fh / 2, f ? '#ffffff' : C.ph);
         G.mic(cv, mx, y + fh / 2, f ? '#0f0f0f' : C.text);
         cv.target(right - micW + (micW - fh) / 2, y, fh, fh, () => o.voice(), 'br:mic', fh / 2);
         y += fh + 20;
+        if (kb.on && st.kb) {   // (the sites wait under it: not in the knob's way)
+            drawKeys(cv, { x: X0, y: fy, w: right - X0, h: bottom - 4 - fy });
+            if (kb.on && st.kb.at) { kb.draw(cv, st.kb.at.x, st.kb.at.y, st.kb.at.w); return; }
+        }
         if (st.error) { cv.text(o.fit(cv, st.error, 22, right - X0, LIT), X0 + 8, y + 6, 22, '#ffb3b3', LIT); y += 32; }
         // back to the open page, the ready sites, the favourites
         const tiles = [];
@@ -396,15 +489,31 @@ module.exports = function browserPage(o) {
         button('br:back', G.back, v.back, () => ask('back'), x); x += bh + gap;
         button('br:fwd', G.fwd, v.fwd, () => ask('forward'), x); x += bh + gap;
         button('br:reload', v.loading ? G.stop : G.reload, !!v.url, () => ask(v.loading ? 'stop' : 'reload'), x); x += bh + gap;
-        button('br:home', G.home, true, () => { cancelWatch(); st.start = true; o.redraw(); }, x); x += bh + gap;
+        button('br:home', G.home, true, () => { cancelWatch(); st.start = true; st.panel = st.panelAuto = false; if (kb.on) hideKeys(); o.redraw(); }, x); x += bh + gap;
         let rx = right - bh;
         button('br:fav', G.star(isFav(v.url)), !!v.url, toggleFav, rx); rx -= bh + gap;
-        button('br:type', G.keys, !!v.url, () => typing('Текст на странице', (t) => ask('type', { text: t.slice(0, 2000), enter: true })), rx); rx -= bh + gap;
+        button('br:type', G.keys, !!v.url, () => { if (st.kb) hideKeys(); else { st.panel = false; keysFor(v.edit); } }, rx); rx -= bh + gap;
         button('br:zin', G.zoom(true), !!v.url && v.zoom < 2, () => ask('zoom', { d: 1 }), rx); rx -= bh + gap;
         button('br:zout', G.zoom(false), !!v.url && v.zoom > 1, () => ask('zoom', { d: -1 }), rx); rx -= gap;
+        // the page through a proxy: pressed, it is tried at once and the panel says how it goes; on already: the panel
+        const px = v.proxy, trying = proxyTries();
+        if (st.px && v.url) {
+            const label = 'Прокси', on = proxyOn(), ww = cv.textWidth(label, 22, LITB) + 62, f = F === 'br:proxy';
+            rx -= ww;
+            cv.roundRect(rx, y, ww, bh, 18, f ? '#ffffff' : on || trying ? '#1d4d33' : C.card);
+            cv.circle(rx + 25, y + bh / 2, 7, on ? '#3ddc84' : trying ? C.amber : '#777777');
+            cv.text(label, rx + 43, y + 40, 22, f ? '#0f0f0f' : C.text, LITB);
+            cv.target(rx, y, ww, bh, () => {
+                if (st.panel) { st.panel = st.panelAuto = false; o.redraw(); return; }
+                const off = !px || px.state === 'off' || px.state === 'none';
+                st.panel = true; st.panelAuto = off || trying;
+                proxy(off ? 'on' : 'list');
+            }, 'br:proxy', 18);
+            rx -= gap;
+        }
         // A lazy player may not announce a video until a manual scan.
         const w = v.watch;
-        if ((v.url && !st.opening) || st.watching) {
+        if ((v.url && !st.opening && !trying) || st.watching) {
             const live = !!w && w.dur_s === -1, can = !st.watching && !v.drm && !live;
             const label = st.watching ? (scan && scan.retries ? 'Ищу видео…' : 'Готовлю видео…') : v.drm ? 'Защищено DRM' : live ? 'Прямой эфир' : 'Смотреть' + (w && w.dur_s > 0 ? ' ' + o.clock(w.dur_s * 1000) : '');
             const ww = cv.textWidth(label, 24, LITB) + 78, f = can && F === 'br:watch';
@@ -422,20 +531,22 @@ module.exports = function browserPage(o) {
             const f = F === 'br:addr', ink = f ? '#0f0f0f' : C.text;
             cv.roundRect(x, y, aw, bh, bh / 2, f ? '#ffffff' : C.ph);
             const t1 = st.opening ? 'Открываю…' : v.title || short(v.url) || 'Загрузка…';
-            const t2 = v.loading ? 'Загрузка · ' + short(v.url) : short(v.url);
+            const t2 = (trying ? 'Ищу прокси · ' : v.loading ? 'Загрузка · ' : '') + (proxyOn() ? 'через прокси · ' : '') + short(v.url);
             cv.text(o.fit(cv, t1, 22, aw - 52, LITB), x + 26, y + 28, 22, ink, LITB);
             cv.text(o.fit(cv, t2, 17, aw - 52, LIT), x + 26, y + 52, 17, v.loading ? (f ? '#8a5a00' : C.amber) : (f ? '#444444' : C.dim), LIT);
-            cv.target(x, y, aw, bh, () => typing('Поиск или адрес', (t) => page.open(t)), 'br:addr', bh / 2);
+            const ax = x + aw / 2;
+            cv.target(x, y, aw, bh, () => { if (st.kb && st.kb.mode === 'addr') hideKeys(); else keysAddr(ax, y + bh); }, 'br:addr', bh / 2);
         }
         // the picture
         const py = y + bh + 10, ph = bottom - 8 - py, pw = right - X0, pl = cv.place;
         st.area = { x: X0, y: py, w: pw, h: ph, s: pl.scale, ox: pl.ox, oy: pl.oy };
+        drawKeys(cv, st.area);
         cv.roundRect(X0, py, pw, ph, 10, '#ffffff12');
         const p = st.pic;
         if (p && !st.opening) {
             // the picture where the scroll goes, the tiles above / below it (the page there) where it left the area; drawn
             // when they come too, clipped away, so they are on the renderer before a finger needs them
-            const d = st.drag, shift = shiftOf(d && d.moved ? d.dy : 0), ky = ph / p.h, T = tilesOf(p);
+            const d = st.drag, shift = shiftOf(d && d.moved ? d.dy : 0) - st.lift, ky = ph / p.h, T = tilesOf(p);
             cv.clip(X0, py, pw, ph);
             if (T && T.up) cv.picture(UP, X0, py + shift + T.up.off * ky, pw, p.h * ky, 0);
             if (T && T.dn) cv.picture(DN, X0, py + shift + T.dn.off * ky, pw, p.h * ky, 0);
@@ -445,7 +556,10 @@ module.exports = function browserPage(o) {
             const msg = st.busy || st.opening || v.loading ? 'Загрузка…' : v.err === 'blocked' ? 'Этот адрес закрыт' : v.err ? 'Страница не открылась: ' + v.err : 'Нет картинки';
             cv.text(o.fit(cv, msg, 30, pw - 80, LIT), X0 + pw / 2, py + ph / 2 + 10, 30, C.dim, { literal: true, align: 'center' });
         }
-        if (p && v.err && !v.loading) band(cv, v.err === 'blocked' ? 'Этот адрес закрыт' : 'Страница не открылась: ' + v.err, X0, py + ph, pw);
+        if (st.panel) { drawPanel(cv, st.area); return; }
+        if (kb.on && st.kb && st.kb.at) { kb.draw(cv, st.kb.at.x, st.kb.at.y, st.kb.at.w); return; }   // (no place for the knob to scroll: it goes key to key)
+        if (trying) band(cv, proxySays(px), X0, py + ph, pw, C.amber);
+        else if (p && v.err && !v.loading) band(cv, v.err === 'blocked' ? 'Этот адрес закрыт' : 'Страница не открылась: ' + v.err, X0, py + ph, pw);
         else if (st.error) band(cv, st.error, X0, py + ph, pw);
         // the knob and the touchpad scroll it (the bar: how far down the page is, when the server knows)
         const bar = { x: right - 8, y: py + 8, w: 5, h: ph - 16 };
@@ -456,16 +570,67 @@ module.exports = function browserPage(o) {
         cv.scroll = { y: py, bar };
     }
     const p_h = (p) => (p ? p.h : 440);
-    function band(cv, text, x, bottom, w) {
+    const addrOf = (id) => PX_ID.exec(id)[2], kindOf = (id) => PX_ID.exec(id)[1].toUpperCase();
+    const proxies = (n) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? 'прокси работает' : 'прокси работают');
+    function proxySays(p) {
+        if (!p || p.state === 'off') return 'Страница открыта без прокси';
+        if (p.state === 'on') return 'Страница открыта через ' + (p.id ? addrOf(p.id) : 'прокси');
+        if (p.state === 'none') return 'Ни один из проверенных прокси (' + p.n + ') не открыл ' + (p.host || 'сайт');
+        if (p.id) return 'Открываю ' + p.host + ' через ' + addrOf(p.id) + '…';
+        return p.of || !p.searching ? 'Ищу прокси, который откроет ' + p.host + ': проверено ' + p.n + ' из ' + Math.max(p.n, p.of) : 'Ищу свежие русские прокси…';
+    }
+    // the proxies: how it goes, what to do, those that work (a tap: through that one)
+    function drawPanel(cv, a) {
+        const p = (st.view && st.view.proxy) || { state: 'off', list: [], up: 0 }, F = o.focus(), x = a.x + 24, w = a.w - 48;
+        cv.roundRect(a.x, a.y, a.w, a.h, 14, '#161616f6');
+        let y = a.y + 40;
+        cv.text(o.fit(cv, proxySays(p), 27, w - 80, LITB), x, y, 27, p.state === 'on' ? '#3ddc84' : p.state === 'none' ? '#ffb3b3' : C.text, LITB);
+        y += 32;
+        const how = p.searching ? 'Ищу новые русские прокси: проверено ' + p.checked + ' из ' + p.total + ', ' + proxies(p.up) : proxies(p.up) + ', список обновляется сам';
+        cv.text(o.fit(cv, how, 20, w - 80, LIT), x, y, 20, p.searching ? C.amber : C.dim, LIT);
+        y += 26;
+        cv.text(o.fit(cv, 'Прокси чужие и бесплатные: не вводите через них пароли. Видео по кнопке «Смотреть» идёт без прокси.', 18, w - 80, LIT), x, y, 18, C.dim, LIT);
+        const close = F === 'br:px:close', cx = a.x + a.w - 44, cy = a.y + 42;
+        cv.circle(cx, cy, 28, close ? '#ffffff' : '#333333');
+        G.stop(cv, cx, cy, close ? '#0f0f0f' : C.text);
+        cv.target(cx - 32, cy - 32, 64, 64, () => { st.panel = st.panelAuto = false; o.redraw(); }, 'br:px:close', 32);
+        y += 18;
+        let bx = x;
+        const act = (key, label, main, run) => {
+            const bw = cv.textWidth(label, 22, LITB) + 44, f = F === key;
+            cv.roundRect(bx, y, bw, 54, 27, f ? '#ffffff' : main ? '#ff1766' : '#333333');
+            cv.text(label, bx + 22, y + 35, 22, f ? '#0f0f0f' : '#ffffff', LITB);
+            cv.target(bx, y, bw, 54, run, key, 27);
+            bx += bw + 12;
+        };
+        const again = () => { st.panelAuto = true; };
+        if (p.state === 'off' || p.state === 'none') act('br:px:on', p.state === 'none' ? 'Попробовать ещё раз' : 'Открыть через прокси', true, () => { again(); proxy('on'); });
+        else {
+            act('br:px:next', 'Следующий прокси', true, () => { again(); proxy('next'); });
+            act('br:px:off', p.state === 'try' ? 'Отмена' : 'Без прокси', false, () => { st.panel = st.panelAuto = false; proxy('off'); });
+        }
+        if (!p.searching) act('br:px:find', 'Искать новые', false, () => proxy('find'));
+        y += 54 + 16;
+        const per = 4, gap = 10, tw = Math.floor((w - gap * (per - 1)) / per), th = 58, room = a.y + a.h - 12 - y;
+        p.list.slice(0, per * Math.floor((room + gap) / (th + gap))).forEach((it, i) => {
+            const ix = x + (i % per) * (tw + gap), iy = y + Math.floor(i / per) * (th + gap), key = 'br:px:use:' + i, f = F === key, cur = it.id === p.id && p.state !== 'none';
+            cv.roundRect(ix, iy, tw, th, 12, f ? '#ffffff' : cur ? '#1d4d33' : '#2a2a2a');
+            cv.circle(ix + 20, iy + th / 2, 6, it.site === true ? '#3ddc84' : it.site === false ? '#d9534f' : '#777777');
+            cv.text(o.fit(cv, addrOf(it.id), 21, tw - 50, LITB), ix + 38, iy + 26, 21, f ? '#0f0f0f' : C.text, LITB);
+            cv.text(o.fit(cv, kindOf(it.id) + ' · ' + (it.ms / 1000).toFixed(1).replace('.', ',') + ' с' + (it.site === true ? ' · сайт открыл' : it.site === false ? ' · сайт не открыл' : ''), 16, tw - 50, LIT), ix + 38, iy + 47, 16, f ? '#444444' : C.dim, LIT);
+            cv.target(ix, iy, tw, th, () => { again(); proxy('use:' + it.id); }, key, 12);
+        });
+    }
+    function band(cv, text, x, bottom, w, ink) {
         cv.roundRect(x + 12, bottom - 54, w - 24, 42, 12, '#000000d0');
-        cv.text(o.fit(cv, text, 22, w - 60, LIT), x + 30, bottom - 26, 22, '#ffb3b3', LIT);
+        cv.text(o.fit(cv, text, 22, w - 60, LIT), x + 30, bottom - 26, 22, ink || '#ffb3b3', LIT);
     }
 
     const page = {
         state: st, cancelWatch,
         onMsg(m) {
             if (m.ev === 'hello') {   // a new connection: what was on its way is lost
-                cancelWatch(); pending.clear(); st.busy = 0; st.polling = false; st.watching = false; st.opening = false; st.scrolls = 0; st.want = null; st.acc = 0;
+                cancelWatch(); pending.clear(); st.busy = 0; st.polling = false; st.watching = false; st.opening = false; st.scrolls = 0; st.want = null; st.acc = 0; st.typing = 0; st.typed = ''; st.enter = false;
                 if (o.visible()) later(500);
                 return;
             }
@@ -475,15 +640,23 @@ module.exports = function browserPage(o) {
             if (op === 'state') st.polling = false; else st.busy = Math.max(0, st.busy - 1);
             if (op === 'watch') { watchResult(m); o.redraw(); return; }
             if (op === 'open') st.opening = false;
+            if (op === 'type' && m.seq === st.typing) st.typing = 0;
             if (op === 'scroll') { st.scrolls = Math.max(0, st.scrolls - 1); if (!st.scrolls && !st.acc) st.want = null; }
             if (m.error) {
                 st.error = why(m);
+                if (op === 'type') { st.typed = ''; st.enter = false; }
                 if (op === 'state' || op === 'open') later(RETRY_MS);
                 o.redraw();
                 return;
             }
             take(m);
             if (op !== 'state') st.error = null;
+            if (op === 'type') {
+                sendTyped();
+                // (nothing more on its way: what the field really holds)
+                const e = st.view && st.view.edit;
+                if (!st.typing && st.kb && st.kb.mode === 'page' && e) kb.sync(e.t === 'password' ? '*'.repeat(Math.min(60, e.len)) : e.v);
+            }
             poll();
             o.redraw();
         },
@@ -495,8 +668,9 @@ module.exports = function browserPage(o) {
             return undefined;
         },
         touch(phase, sx, sy) {
-            const a = st.area;
-            if (!a || st.start || !o.visible()) { st.drag = null; return false; }
+            const a = st.area, pl = o.place();
+            if (pl && pl.scale && o.visible() && kb.touch(phase, (sx - pl.ox) / pl.scale, (sy - pl.oy) / pl.scale)) { st.drag = null; return true; }
+            if (!a || st.start || !o.visible() || st.panel) { st.drag = null; return false; }
             const lx = (sx - a.ox) / a.s, ly = (sy - a.oy) / a.s;
             if (phase === 1) {
                 st.drag = st.pic && lx >= a.x && lx < a.x + a.w && ly >= a.y && ly < a.y + a.h ? { lx, ly, dx: 0, dy: 0, moved: false } : null;
@@ -510,8 +684,8 @@ module.exports = function browserPage(o) {
             if (phase === 3) {
                 st.drag = null;
                 const p = st.pic, kx = p.w / a.w, ky = p.h / a.h;
-                const px = Math.max(0, Math.round((d.lx - a.x) * kx)), py = Math.max(0, Math.round((d.ly - a.y) * ky));
-                if (!d.moved) ask('click', { x: px, y: py });
+                const px = Math.max(0, Math.round((d.lx - a.x) * kx)), py = Math.max(0, Math.round((d.ly + st.lift - a.y) * ky));
+                if (!d.moved) { if (ask('click', { x: px, y: py })) st.tap = { x: d.lx, y: d.ly + st.lift, at: Date.now() }; }
                 else {
                     // the scroll: what the finger moved the picture, as far as it went (shown so: it stays there), picture px
                     const n = Math.round((shiftOf(0) - shiftOf(d.dy)) * ky), side = Math.abs(d.dx) > Math.abs(d.dy) * 2 ? Math.round(-d.dx * kx) : 0;
@@ -524,7 +698,7 @@ module.exports = function browserPage(o) {
         },
         scroll(dy) {
             const v = st.view, p = st.pic;
-            if (st.start || !v || !v.url || !p) return false;
+            if (st.start || !v || !v.url || !p || st.panel || kb.on) return false;
             // at the page's end (as the server last saw it, with the scrolls asked since): false, so the knob goes on to
             // the next button
             const at = st.want !== null ? st.want : v.sy;
@@ -545,7 +719,9 @@ module.exports = function browserPage(o) {
             return true;
         },
         back() {
+            if (kb.on) { hideKeys(); return true; }
             if (st.start) return false;
+            if (st.panel) { st.panel = st.panelAuto = false; o.redraw(); return true; }
             cancelWatch();
             if (st.view && st.view.back) ask('back'); else { st.start = true; o.redraw(); }
             return true;
@@ -553,12 +729,14 @@ module.exports = function browserPage(o) {
         open(text) {
             text = String(text || '').trim();
             if (!text) return false;
-            st.start = false; st.error = null; st.opening = true;
+            st.start = false; st.error = null; st.opening = true; st.panel = st.panelAuto = false; st.tap = null;
+            if (kb.on) hideKeys();
             if (!ask('open', { url: text.slice(0, 2000) })) { st.opening = false; return false; }
             return true;
         },
         shown() {
             st.drag = null;
+            if (kb.on) hideKeys();
             if (!model.connected || !model.can('browser')) return;
             // the start page: what the server has open (it keeps a page 10 minutes), for its Back tile; a page: its long-poll
             if (st.start || !st.view) { if (!st.polling) ask('state'); return; }

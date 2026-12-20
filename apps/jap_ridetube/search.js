@@ -44,8 +44,8 @@ module.exports = function searchPage(o) {
         const clr = list.length ? [{ id: '::clear', title: t('Clear recent searches'), glyph: g.X, act: () => { clear(); o.changed(); } }] : [];
         const menu = { id: '::menu', title: t('Menu'), sub: t('Account, settings, logs'), glyph: g.ALL, act: o.menu };
         // (service 0.5.18, cap voice_car: the car's own microphone; an older one: the phone's, through the remote page)
-        const car = !!o.voice && model.can('voice_car');
-        const voice = o.voice && (car || model.can('voice')) ? [{ id: '::voice', title: t('Voice search'),
+        const car = false;   // (0.7.20) the car's own microphone is not used: the phone's only
+        const voice = o.voice && (model.can('voice') || model.can('voice_car')) ? [{ id: '::voice', title: t('Voice search'),
             sub: car ? t('Speak into the car microphone') : t('Use the microphone on your phone'), glyph: g.MIC, act: o.voice }] : [];
         const out = [{ title: t('Search'), items: [type, menu].concat(voice, recents, clr), chan: true }];
         // the last search: its results, or a line saying what became of it (no row of tiles under it)

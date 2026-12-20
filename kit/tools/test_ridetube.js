@@ -1532,17 +1532,13 @@ async function appFrames() {
         await sleep(100); await drawn();
         const vt = disp.pageTargets.find((t) => /::voice$/.test(t.key));
         assert.ok(vt, 'the Voice search tile: ' + disp.pageTargets.map((t) => t.key).join(' '));
-        assert.ok(texts.indexOf('Speak into the car microphone') >= 0, 'it says the car\'s microphone');
+        // (0.7.20) never the car's own microphone: the tile says the phone's, opens the phone page, and nothing records
+        assert.ok(texts.indexOf('Use the microphone on your phone') >= 0 && texts.indexOf('Speak into the car microphone') < 0, 'it says the phone\'s microphone: ' + texts.join('|'));
         vt.run();
-        await lastIs(d, { cmd: 'voice_listen', lang: 'auto' }, 'the car records');
-        d.send({ ev: 'voice', stage: 'listening' });
-        await sleep(100); await drawn();
-        assert.ok(texts.indexOf('Speak now...') >= 0, 'Speak now... shows');
-        d.send({ ev: 'voice', stage: 'done', text: 'electric cars' });
-        await lastIs(d, { cmd: 'search', q: 'electric cars' }, 'the words heard are searched');
-        d.send({ ev: 'voice', stage: 'error', error: 'key' });
-        await sleep(100); await drawn();
-        assert.ok(texts.some((x) => /Gemini key/.test(x)), 'no Gemini key: says where to paste it');
+        await sleep(150); await drawn();
+        assert.strictEqual(d.cmds('voice_listen').length, 0, 'the car does not record');
+        assert.ok(!disp.pageTargets.some((t) => /::voice$/.test(t.key)), 'the phone page shows instead: ' + disp.pageTargets.map((t) => t.key).join(' '));
+        hu.handlers.BTN_RESULTS(); await sleep(100); await drawn();
         // the phone page: the server's address and its QR code
         hu.handlers.BTN_REMOTE();
         await sleep(100); await drawn();
@@ -2561,7 +2557,8 @@ async function browserFrames(x) {
     const keys = () => disp.pageTargets.map((t) => t.key);
     const last = (op) => d.cmds('browse').filter((c) => c.op === op).slice(-1)[0];
     const count = (op) => d.cmds('browse').filter((c) => c.op === op).length;
-    const answer = (c, o) => d.send(Object.assign({ ev: 'browser', seq: c.seq, op: c.op }, o));
+    const said = new Set();
+    const answer = (c, o) => { said.add(c.seq); d.send(Object.assign({ ev: 'browser', seq: c.seq, op: c.op }, o)); };
     const page = (o) => Object.assign({ v: 5, boot: 'b1', url: 'https://vkvideo.ru/video-1_2', title: 'A film', loading: false, back: true, fwd: false, zoom: 1.25,
         sy: 0, sh: 3000, sv: 3, up: true, watch: { dur_s: 5400 }, drm: false, err: null }, o);
     let typed = null;
@@ -2709,25 +2706,37 @@ async function browserFrames(x) {
     assert.ok(tgt(/^br:fav:\d+$/), 'X pressed once: kept');
     tgt(/^br:del:\d+$/).run(); await drawn();
     assert.ok(!tgt(/^br:fav:\d+$/) && JSON.parse(fs.readFileSync(favFile, 'utf8')).fav.length === 0, 'X pressed twice: removed');
-    // typing: parked, the field opens what was typed; driving, no keyboard
+    // typing (0.7.19: the page's own keyboard, no HMI speller): parked, the field opens what was typed; driving, none
     speed(0);   // (a reading is good for 5 s: parked.js)
-    typed = 'котики';
-    tgt('br:field').run();
-    await until(() => (last('open') || {}).url === 'котики', 2000, 'typed: opened (searched)');
+    const big = (n) => { if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, n); };
+    const tapKey = async (k) => { const t = tgt('br:k:' + k); assert.ok(t, 'the key ' + k + ': ' + keys()); disp._touch(1, t.x + t.w / 2, t.y + t.h / 2); disp._touch(3, t.x + t.w / 2, t.y + t.h / 2); await drawn(); };
+    tgt('br:field').run(); await drawn();
+    const fld = tgt('br:field');
+    assert.ok(tgt('br:k:й') && !tgt(/^br:site:/), 'the keyboard, the sites out of the knob\'s way: ' + keys());
+    assert.ok(Math.abs(Math.min(...disp.pageTargets.filter((t) => /^br:k:/.test(t.key)).map((t) => t.y)) - (fld.y + fld.h)) < 80, 'right under the field');
+    for (const k of ['shift', 'к', 'о', 'т', 'ы', 'back', 'и']) await tapKey(k);
+    assert.ok(texts.indexOf('Коти') >= 0, 'what was typed shows: ' + texts.join('|'));
+    big('kb-start');
+    await tapKey('en'); await tapKey('q'); await tapKey('num'); await tapKey('7'); await tapKey('back'); await tapKey('back');
+    await tapKey('ru'); await tapKey('к'); await tapKey('и');
+    await tapKey('enter');
+    await until(() => (last('open') || {}).url === 'Котики', 2000, 'typed: opened (searched): ' + JSON.stringify(last('open')));
+    assert.ok(!tgt(/^br:k:/), 'Enter: the keyboard gone');
     answer(last('open'), page({ v: 12, url: 'https://www.startpage.com/do/search?query=x', title: 'котики', watch: null }));
     await sleep(50);
     speed(50 * 64);
     await drawn();
     const nOpen = count('open');
     tgt('br:addr').run(); await sleep(100); await drawn();
-    assert.ok(count('open') === nOpen && texts.indexOf('Набор текста — только на стоянке') >= 0, 'driving: no keyboard: ' + texts.join('|'));
+    assert.ok(count('open') === nOpen && !tgt(/^br:k:/) && texts.indexOf('Набор текста — только на стоянке') >= 0, 'driving: no keyboard: ' + texts.join('|'));
     speed(0);
-    // the voice: the car's microphone, its words opened here
+    // (0.7.20) the microphone button: the phone page (the phone's microphone), never the car's own
     tgt('br:home').run(); await drawn();
-    tgt('br:mic').run();
-    await until(() => d.cmds('voice_listen').length, 2000, 'voice asked');
-    d.send({ ev: 'voice', stage: 'done', text: 'рутуб' });
-    await until(() => (last('open') || {}).url === 'рутуб', 2000, 'the words opened in the Browser');
+    tgt('br:mic').run(); await sleep(150); await drawn();
+    assert.strictEqual(d.cmds('voice_listen').length, 0, 'the car does not record');
+    assert.ok(!tgt('br:mic'), 'the phone page instead of the Browser: ' + keys());
+    tgt('rail:browser').run(); await sleep(50); await drawn();
+    { const nO = count('open'); tgt(/^br:site:/).run(); await until(() => count('open') === nO + 1, 2000, 'a site opened'); }
     answer(last('open'), page({ v: 13, back: true }));
     await sleep(50); await drawn();
     // the controller pushed left at the edge: the page's back
@@ -2778,10 +2787,110 @@ async function browserFrames(x) {
     answer(last('scroll'), page({ v: 24, sv: 12, sy: 400 + sc2.dy + last('scroll').dy, tl: true, jpeg: BIG_A }));
     await sleep(50); await drawn();
     assert.ok(Math.abs(at(2)[2] - y2) < 1, 'the knob\'s picture in place: ' + JSON.stringify(frame().at));
+    // 0.7.19 the keyboard on the page: a field tapped (the server says so) opens it right under it; the letters go at once,
+    // those typed meanwhile together, in order; no room under the field: the picture goes up
+    speed(0);
+    let V = 30;
+    const tl = { tl: true, sv: 12, sy: 800 };
+    const tap = async (x, y, edit) => { const n = count('click'); disp._touch(1, x, y); disp._touch(3, x, y); await until(() => count('click') === n + 1, 2000, 'a tap'); const c = last('click');
+        answer(c, page(Object.assign({ v: ++V, edit: edit && edit(c) }, tl))); await sleep(30); await drawn(); return c; };
+    const field = (n, o) => (c) => Object.assign({ t: 'text', v: '', n, x: Math.max(0, c.x - 60), y: Math.max(0, c.y - 15), w: 300, h: 30 }, o);
+    const kbTop = () => Math.min(...disp.pageTargets.filter((t) => /^br:k:/.test(t.key)).map((t) => t.y)) - 54;
+    const area = { y: at(2)[2], h: at(2)[4] };
+    await tap(800, area.y + 60, field(1));
+    assert.ok(tgt('br:k:й'), 'a field tapped: the keyboard: ' + keys());
+    assert.ok(kbTop() > area.y + 60 && kbTop() < area.y + 120, 'right under the place tapped: ' + kbTop());
+    assert.ok(Math.abs(at(2)[2] - area.y) < 1, 'room enough: the picture stays');
+    big('kb-page');
+    const nT = count('type');
+    await tapKey('п');
+    await until(() => count('type') === nT + 1, 2000, 'the first letter at once');
+    assert.deepStrictEqual([last('type').text, last('type').enter], ['п', false]);
+    await tapKey('р'); await tapKey('у'); await tapKey('back'); await tapKey('и');
+    assert.strictEqual(count('type'), nT + 1, 'one request at a time');
+    answer(last('type'), page(Object.assign({ v: ++V, edit: { t: 'text', v: 'п', n: 1, x: 10, y: 30, w: 300, h: 30 } }, tl)));
+    await until(() => count('type') === nT + 2, 2000, 'what came meanwhile: together');
+    assert.strictEqual(last('type').text, 'ру\bи', 'in order, Backspace in its place');
+    assert.ok(texts.indexOf('при') >= 0, 'shown: ' + texts.join('|'));
+    answer(last('type'), page(Object.assign({ v: ++V, edit: { t: 'text', v: 'при', n: 1, x: 10, y: 30, w: 300, h: 30 } }, tl)));
+    await sleep(30);
+    // Backspace held goes on
+    { const t = tgt('br:k:back'), n = count('type'); disp._touch(1, t.x + 9, t.y + 9);
+      const left = (v) => page(Object.assign({ v: ++V, edit: { t: 'text', v, n: 1, x: 10, y: 30, w: 300, h: 30 } }, tl));
+      await until(() => count('type') === n + 1, 2000, 'Backspace'); answer(last('type'), left('пр'));
+      await until(() => count('type') === n + 2, 2000, 'held: again'); disp._touch(3, t.x + 9, t.y + 9); answer(last('type'), left('п')); await sleep(30); }
+    // the knob: key to key, no place to scroll among them
+    assert.ok(!disp._ring().some((q) => q.scroll), 'no scroll place while typing');
+    // low on the page: the keyboard under the field still, the picture up with it
+    const low = area.y + area.h - 40;
+    { const n = count('back'); assert.ok(disp.onBack(true) === true); await drawn();
+      assert.ok(!tgt(/^br:k:/) && count('back') === n, 'pushed left at the edge: the keyboard first, not the page\'s back'); }
+    const lowC = await tap(800, low, field(2, { t: 'password', len: 3 }));
+    const up = area.y - at(2)[2];
+    assert.ok(tgt('br:k:q') && up > 100, 'a field at the foot: the picture went up: ' + up);
+    assert.ok(kbTop() >= low - up && kbTop() < low - up + 60, 'and the keyboard is right under it: ' + kbTop() + ' / ' + (low - up));
+    assert.ok(texts.indexOf('***') >= 0, 'a password: not shown');
+    big('kb-low');
+    // a tap on the moved picture means the place seen there; nowhere to type: the keyboard goes
+    { const c = await tap(800, low - up - 30, () => null);
+      assert.ok(Math.abs(c.y - (lowC.y - 30 * 440 / area.h)) <= 2, 'the place seen under the finger: ' + c.y + ' / ' + lowC.y);
+      assert.ok(!tgt(/^br:k:/) && Math.abs(at(2)[2] - area.y) < 1, 'beside a field: the keyboard gone, the picture back'); }
+    // a field that takes the focus a moment after the tap; Enter: sent, the keyboard gone; driving off: gone too
+    await until(() => last('state').wait && !said.has(last('state').seq), 2000, 'polling');
+    answer(last('state'), page(Object.assign({ v: ++V, edit: { t: 'search', v: 'abc', n: 2, x: 100, y: 100, w: 300, h: 30 } }, tl)));
+    await sleep(30); await drawn();
+    assert.ok(tgt('br:k:enter') && texts.indexOf('abc') >= 0, 'a late focus: the keyboard, the field\'s text: ' + texts.join('|'));
+    { const n = count('type'); await tapKey('enter'); await until(() => count('type') === n + 1, 2000, 'Enter');
+      assert.deepStrictEqual([last('type').text, last('type').enter], ['', true]); assert.ok(!tgt(/^br:k:/), 'gone');
+      answer(last('type'), page(Object.assign({ v: ++V }, tl))); await sleep(30); await drawn(); }
+    tgt('br:type').run(); await drawn();
+    assert.ok(tgt(/^br:k:/), 'the keys button: the keyboard');
+    speed(50 * 64); hu.ctx.redraw && hu.ctx.redraw(); tgt('br:k:shift').run(); await drawn(); await sleep(30); await drawn();
+    assert.ok(!tgt(/^br:k:/) && texts.indexOf('Набор текста — только на стоянке') >= 0, 'driving off: gone: ' + texts.join('|'));
+    speed(0);
+
+    // 0.7.19 through a proxy: no button before the server has them; pressed: tried at once, the panel says how it goes
+    const px = (o) => Object.assign({ state: 'off', id: null, n: 0, of: 0, host: 'vkvideo.ru', searching: false, checked: 0, total: 0, up: 22, list: [] }, o);
+    const push = async (o) => { await until(() => last('state').wait && !said.has(last('state').seq), 2000, 'polling'); answer(last('state'), page(Object.assign({ v: ++V }, tl, o))); await sleep(30); await drawn(); };
+    assert.ok(!tgt('br:proxy'), 'an older server: no button');
+    await push({ proxy: null });
+    assert.ok(tgt('br:proxy') && texts.indexOf('Прокси') >= 0, 'the button: ' + keys());
+    tgt('br:proxy').run();
+    await until(() => (last('open') || {}).url === 'mgu:px:on', 2000, 'pressed: through a proxy at once');
+    answer(last('open'), page(Object.assign({ v: ++V, proxy: px({ state: 'try', n: 3, of: 22 }) }, tl)));
+    await sleep(30); await drawn();
+    assert.ok(texts.indexOf('Ищу прокси, который откроет vkvideo.ru: проверено 3 из 22') >= 0 && !tgt('br:watch'), 'how it goes: ' + texts.join('|'));
+    const LIST = ['socks5://46.39.252.44:1080', 'http://31.132.151.158:3128', 'socks4://94.41.65.231:4145'].map((id, i) => ({ id, ms: 700 + i * 1000, site: [true, false, null][i] }));
+    await push({ proxy: px({ state: 'try', id: LIST[0].id, n: 5, of: 22, list: LIST, searching: true, checked: 340, total: 1388 }) });
+    assert.ok(texts.indexOf('Открываю vkvideo.ru через 46.39.252.44:1080…') >= 0 && tgt('br:px:next') && tgt('br:px:off') && !tgt('br:px:find'), 'the one tried: ' + texts.join('|'));
+    big('proxy-try');
+    await push({ proxy: px({ state: 'on', id: LIST[0].id, n: 5, of: 22, list: LIST }) });
+    assert.ok(!tgt(/^br:px:/) && tgt('br:watch') && texts.some((t) => /^через прокси · /.test(t)), 'there: the panel gone, Watch back: ' + texts.join('|'));
+    big('proxy-on');
+    const nO = count('open');
+    tgt('br:proxy').run();
+    await until(() => count('open') === nO + 1, 2000, 'on: pressed');
+    assert.strictEqual(last('open').url, 'mgu:px:list', 'the panel with the list, nothing loaded again');
+    answer(last('open'), page(Object.assign({ v: ++V, proxy: px({ state: 'on', id: LIST[0].id, list: LIST }) }, tl)));
+    await sleep(30); await drawn();
+    assert.ok(tgt('br:px:use:2') && texts.indexOf('SOCKS5 · 0,7 с · сайт открыл') >= 0 && texts.indexOf('HTTP · 1,7 с · сайт не открыл') >= 0, 'the list: ' + texts.join('|'));
+    big('proxy-list');
+    { const t = tgt('br:px:use:2'), n = count('click'); disp._touch(1, t.x + 20, t.y + 20); disp._touch(3, t.x + 20, t.y + 20);
+      await until(() => last('open').url === 'mgu:px:use:' + LIST[2].id, 2000, 'one picked'); assert.strictEqual(count('click'), n, 'not a tap on the page under it'); }
+    answer(last('open'), page(Object.assign({ v: ++V, proxy: px({ state: 'none', n: 22, of: 22, list: LIST }) }, tl)));
+    await sleep(30); await drawn();
+    assert.ok(texts.indexOf('Ни один из проверенных прокси (22) не открыл vkvideo.ru') >= 0 && tgt('br:px:on') && tgt('br:px:find'), 'none: said: ' + texts.join('|'));
+    tgt('br:px:find').run(); await until(() => last('open').url === 'mgu:px:find', 2000, 'new ones');
+    answer(last('open'), page(Object.assign({ v: ++V, proxy: px({ list: LIST }) }, tl))); await sleep(30); await drawn();
+    assert.ok(disp.onBack(true) === true, 'back'); await drawn();
+    assert.ok(!tgt(/^br:px:/) && tgt('br:addr'), 'back: the panel first');
+    tgt('br:watch').run(); await until(() => d.cmds('browse').slice(-1)[0].op === 'watch', 2000, 'watch');
+    answer(last('watch'), { error: 'x', code: 'direct', exhausted: true }); await sleep(30); await drawn();
+    assert.ok(texts.some((t) => /без прокси сайт его не отдаёт/.test(t)), 'the video only by the proxy: said: ' + texts.join('|'));
     if (appWas) Object.defineProperty(hu.ctx, 'app', appWas);
     hu.handlers.BTN_HOME(); await sleep(50);
     assert.deepStrictEqual(frame().bad, [], 'the whole stream: nothing the renderer ends the connection for');
-    console.log('ok   browser: the rail\'s last entry, start page, a site opened and drawn, the long-poll, tap / drag / knob, Watch (web, YouTube, no video, DRM), favourites, typing parked, voice, back, the tiles (a drag / the knob move at once)');
+    console.log('ok   browser: the rail\'s last entry, start page, a site opened and drawn, the long-poll, tap / drag / knob, Watch (web, YouTube, no video, DRM), favourites, typing parked, voice, back, the tiles (a drag / the knob move at once), the keyboard under the field, proxies');
 }
 
 async function wp12Frames(x) {
@@ -2840,13 +2949,138 @@ async function wp12Frames(x) {
       try {
         pl.touchX = 84; await frame();
         assert.strictEqual(arrows, 0, 'the back column kept by the HMI: no copy of its arrow');
-        assert.ok(rail().length && rail().every((t) => t.x * pl.scale >= 84), 'the rail right of the column: ' + rail().map((t) => t.x));
+        assert.ok(rail().length && rail().every((t) => t.x * pl.scale < 10), '(0.7.19) the rail at the edge even so, no gap: ' + rail().map((t) => t.x));
+        if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-column');
         pl.touchX = 0; await frame();
         assert.strictEqual(arrows, 0, 'the whole screen the app\'s: no arrow');
-        assert.ok(rail().every((t) => t.x * pl.scale < 84), 'the rail at the edge: ' + rail().map((t) => t.x));
+        assert.ok(rail().every((t) => t.x * pl.scale < 10), 'the rail at the edge (0.7.19: no gap left of it): ' + rail().map((t) => t.x));
         if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-fullwidth');
       } finally { P.polyline = op; pl.touchX = tx; }
       await frame(); }
+    // (0.7.20) the car's Wi-Fi: a pill at the top of Home (the uplink's state from the service, cap wifi 0.6.2), its panel
+    // like the MGU Store's (join a saved network, a new one with its password on our keyboard, forget, on/off, scan)
+    { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, ot = P.text, seen = [];
+      P.text = function (t) { seen.push(String(t)); return ot.apply(this, arguments); };
+      const tg = (k) => disp.pageTargets.find((t) => (k instanceof RegExp ? k.test(t.key) : t.key === k));
+      const draw = async () => { seen.length = 0; hu.handlers.BTN_HOME && 0; await settle(); await sleep(30); seen.length = 0; await redraw(); };
+      const redraw = async () => { speed(0); await sleep(40); seen.length = 0; const st0 = seen.length; await hu.loopFn(); if (seen.length === st0) { await sleep(300); await hu.loopFn(); } };
+      const says = (re) => seen.some((t) => re.test(t));
+      const wifiCmds = () => d.cmds('wifi');
+      const big = (n) => { if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, n); };
+      const net = (ssid, bars, o) => Object.assign({ ssid, bars, secure: true, saved: false, current: false }, o);
+      const state = (o, w) => Object.assign({ ev: 'wifi_state', up: true, state: 'searching', kind: null, name: null, error: null, auto: true,
+          wifi: Object.assign({ enabled: true, link: 'idle', ssid: null, ip: null, bars: 0, freq: null, paused: null, scanning: false, error: null, allow5ghz: false, fiveOnly: false, networks: [], saved: [] }, w) }, o);
+      try {
+        // an older service: no pill (the uplink's file is not there on this host either), nothing asked
+        await draw();
+        assert.ok(!tg('wf:pill') && !wifiCmds().length, 'no cap wifi, no state: no pill');
+        // the service has it: the state is asked once; online on Wi-Fi: a quiet green pill with the network's name
+        d.send({ ev: 'hello', service: '0.6.2', caps: ['health', 'related', 'hist', 'remote', 'loop', 'wifi'] });
+        await until(() => wifiCmds().some((c) => c.op === 'status'), 3000, 'the state asked');
+        assert.strictEqual(wifiCmds().length, 1);
+        d.send(state({ state: 'online', kind: 'wifi', name: 'iPhone (dmitry)' }, { link: 'online', ssid: 'iPhone (dmitry)', ip: '172.20.10.2', bars: 3, freq: 2437,
+            networks: [net('iPhone (dmitry)', 3, { saved: true, current: true }), net('ROVE_R2-4K', 1)], saved: ['iPhone (dmitry)', "Anna's iPhone"] }));
+        await sleep(60); await draw();
+        const pill = tg('wf:pill');
+        assert.ok(pill && says(/^Wi-Fi · iPhone \(dmitry\)$/), 'online: ' + seen.join('|'));
+        assert.ok(pill.y * disp.place.scale < 90 && (pill.x + pill.w) * disp.place.scale > 1700, 'top right of Home: ' + JSON.stringify([pill.x, pill.y, pill.w]));
+        big('wifi-pill-on');
+        // the other pages: no pill while online
+        disp.pageTargets.find((t) => t.key === 'rail:hist').run(); await settle(); await redraw();
+        assert.ok(!tg('wf:pill'), 'History, online: no pill');
+        // no internet: the pill says so, on the other pages too
+        d.send(state({}, { networks: [net('ROVE_R2-4K', 1)], saved: ['iPhone (dmitry)', "Anna's iPhone"] }));
+        await sleep(60); await redraw();
+        assert.ok(tg('wf:pill') && says(/^Нет интернета · ищу Wi-Fi$/), 'History, offline: ' + seen.join('|'));
+        hu.handlers.BTN_HOME(); await settle(); await draw();
+        assert.ok(tg('wf:pill') && says(/^Нет интернета · ищу Wi-Fi$/), 'Home, offline: ' + seen.join('|'));
+        big('wifi-pill-off');
+        for (const [w, re, o] of [[{ enabled: false, link: 'off' }, /Wi-Fi выключен/], [{ link: 'connecting', ssid: 'iPhone (dmitry)' }, /^Подключаюсь · iPhone \(dmitry\)$/],
+            [{ link: 'unavailable' }, /занят машиной/], [{ paused: 'carplay', saved: ['a'] }, /ждёт CarPlay/], [{ saved: [] }, /выберите Wi-Fi/], [null, /^Интернет · USB-адаптер$/, { state: 'online', kind: 'usb' }]]) {
+            d.send(state(o || {}, w)); await sleep(60); await draw();
+            assert.ok(says(re), String(re) + ': ' + seen.join('|'));
+        }
+        d.send({ ev: 'wifi_state', up: false, auto: true }); await sleep(60); await draw();
+        assert.ok(says(/^Нет интернета$/), 'no uplink: ' + seen.join('|'));
+        // the knob reaches the pill
+        d.send(state({}, { networks: [net('iPhone (dmitry)', 3, { saved: true }), net("Anna's iPhone", 2, { saved: true }), net('ROVE_R2-4K', 1), net('Cafe', 2, { secure: false })], saved: ['iPhone (dmitry)', "Anna's iPhone", 'Home'] }));
+        await sleep(60); await draw();
+        await sweep('Home with the Wi-Fi pill', ['wf:pill']);
+        // a tap: the panel in the page's place, a scan asked; the networks: the scan's, then the saved one out of range
+        const n0 = wifiCmds().length;
+        tg('wf:pill').run(); await redraw();
+        assert.deepStrictEqual(wifiCmds().slice(n0), [{ cmd: 'wifi', op: 'scan' }], 'opened: a scan');
+        d.send({ ev: 'wifi', op: 'scan', ok: true }); await sleep(60); await redraw();
+        assert.ok(tg('wf:close') && tg('wf:scan') && tg('wf:off') && tg('wf:5g') && tg('wf:auto') && !tg(/^h:\d/), 'the panel, no tiles under it: ' + keys());
+        assert.ok(['iPhone (dmitry)', "Anna's iPhone", 'ROVE_R2-4K', 'Cafe', 'Home'].every((n) => seen.indexOf(n) >= 0), 'the networks: ' + seen.join('|'));
+        assert.ok(says(/^Сохранена · сильный$/) && says(/^С паролем · слабый$/) && says(/^Открытая · хороший$/) && says(/^Сохранена · не рядом$/), seen.join('|'));
+        assert.ok(tg('wf:n:0') && tg('wf:n:3') && !tg('wf:n:4') && tg('wf:f:4') && !tg('wf:f:2'), 'a network out of range cannot be joined, only forgotten; Forget only on saved ones: ' + keys());
+        big('wifi-panel');
+        // a saved network: joined at a tap, no password
+        const sends = () => wifiCmds().slice(n0 + 1);
+        tg('wf:n:1').run(); await redraw();
+        assert.deepStrictEqual(sends(), [{ cmd: 'wifi', op: 'connect', ssid: "Anna's iPhone" }]);
+        tg('wf:n:0').run(); await redraw();
+        assert.strictEqual(sends().length, 1, 'one request at a time');
+        d.send({ ev: 'wifi', op: 'connect', ok: true }); await sleep(60); await redraw();
+        assert.ok(says(/^Подключаюсь к «Anna's iPhone»…$/), seen.join('|'));
+        // an open one too; a secured new one: its password on our keyboard (8 at least), sent once, shown nowhere after
+        tg('wf:n:3').run(); await redraw();
+        assert.deepStrictEqual(sends()[1], { cmd: 'wifi', op: 'connect', ssid: 'Cafe' });
+        d.send({ ev: 'wifi', op: 'connect', ok: false, error: 'could not join Cafe (timed out)' }); await sleep(60); await redraw();
+        assert.ok(says(/^Сеть не ответила/), seen.join('|'));
+        tg('wf:n:2').run(); await redraw();
+        assert.ok(tg('br:k:q') && !tg('wf:n:0') && says(/^Пароль сети «ROVE_R2-4K»$/), 'the keyboard (Latin for a password): ' + keys());
+        const key = async (k) => { const t = tg('br:k:' + k); assert.ok(t, 'the key ' + k + ': ' + keys()); disp._touch(1, t.x + t.w / 2, t.y + t.h / 2); disp._touch(3, t.x + t.w / 2, t.y + t.h / 2); await redraw(); };
+        for (const k of ['r', 'o', 'v', 'e']) await key(k);
+        await key('enter'); await redraw();
+        assert.strictEqual(sends().length, 2, 'four letters: not sent');
+        assert.ok(says(/^Пароль: от 8 до 63/) && tg('br:k:q'), 'and said why: ' + seen.join('|'));
+        big('wifi-password');
+        await key('num'); for (const k of ['1', '2', '3', '4']) await key(k);
+        await key('enter'); await redraw();
+        assert.deepStrictEqual(sends()[2], { cmd: 'wifi', op: 'connect', ssid: 'ROVE_R2-4K', psk: 'rove1234' });
+        assert.ok(!tg('br:k:q') && tg('wf:n:0'), 'the keyboard gone, the list back');
+        d.send({ ev: 'wifi', op: 'connect', ok: false, error: 'could not join ROVE_R2-4K (wrong password)' }); await sleep(60); await redraw();
+        assert.ok(says(/^Неверный пароль$/) && !seen.some((t) => /rove1234/.test(t)), seen.join('|'));
+        // driving: no typing
+        speed(50 * 64); await sleep(20);
+        tg('wf:n:2').run(); await hu.loopFn();
+        assert.ok(!tg('br:k:q'), 'driving: no keyboard');
+        speed(0);
+        // Forget: twice
+        tg('wf:f:0').run(); await redraw();
+        assert.strictEqual(sends().length, 3, 'once: asked "sure?"');
+        tg('wf:f:0').run(); await redraw();
+        assert.deepStrictEqual(sends()[3], { cmd: 'wifi', op: 'forget', ssid: 'iPhone (dmitry)' });
+        d.send({ ev: 'wifi', op: 'forget', ok: true }); await sleep(60); await redraw();
+        // the switches
+        tg('wf:5g').run(); await redraw(); d.send({ ev: 'wifi', op: '5ghz', ok: true }); await sleep(60); await redraw();
+        tg('wf:auto').run(); await redraw(); d.send({ ev: 'wifi', op: 'auto', ok: true }); await sleep(60); await redraw();
+        tg('wf:off').run(); await redraw(); d.send({ ev: 'wifi', op: 'enable', ok: true }); await sleep(60); await redraw();
+        assert.deepStrictEqual(sends().slice(4), [{ cmd: 'wifi', op: '5ghz', on: true }, { cmd: 'wifi', op: 'auto', on: false }, { cmd: 'wifi', op: 'enable', on: false }]);
+        d.send(state({}, { enabled: false, link: 'off', saved: ['iPhone (dmitry)'] })); await sleep(60); await redraw();
+        assert.ok(tg('wf:on') && !tg('wf:scan') && !tg('wf:n:0'), 'switched off: only Use Wi-Fi: ' + keys());
+        tg('wf:on').run(); await redraw();
+        assert.deepStrictEqual(sends()[7], { cmd: 'wifi', op: 'enable', on: true });
+        d.send({ ev: 'wifi', op: 'enable', ok: true });
+        // the controller pushed left at the edge closes the panel (Home under it again); another page closes it too
+        d.send(state({}, { networks: [net('iPhone (dmitry)', 3, { saved: true })], saved: ['iPhone (dmitry)'] })); await sleep(60); await redraw();
+        assert.ok(tg('wf:n:0'));
+        assert.strictEqual(disp.onBack(true), true, 'back: taken');
+        await redraw();
+        assert.ok(!tg('wf:close') && tg('wf:pill') && tg(/^h:\d/), 'closed: Home again: ' + keys());
+        tg('wf:pill').run(); await redraw();
+        d.send({ ev: 'wifi', op: 'scan', ok: true }); await sleep(60);
+        disp.pageTargets.find((t) => t.key === 'rail:hist').run(); await settle(); await redraw();
+        assert.ok(!tg('wf:close'), 'another page: the panel gone');
+        hu.handlers.BTN_HOME(); await settle(); await redraw();
+        assert.ok(!tg('wf:close') && tg('wf:pill'));
+        // an older service again (a reconnect): the pill goes, nothing is asked
+        d.send({ ev: 'hello', service: '0.6.1', caps: ['health', 'related', 'hist', 'remote', 'loop'] });
+        await sleep(60); await draw();
+        assert.ok(!tg('wf:pill'), 'an older service: no pill');
+      } finally { P.text = ot; speed(0); } }
     // Home: three shelves (two of them past the screen's edge), Watch later, the rail
     const home = await sweep('Home', ['rail:search', 'rail:hist', vid('HOMEA', 8), vid('HOMEB', 8), vid('HOMEC', 4)]);
     // the knob goes tile to tile from its first turn: no page-wide scroll place, so no frame round the page

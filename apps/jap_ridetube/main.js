@@ -86,7 +86,7 @@ const POOL0 = 8, POOL = 56;                               // picture ids POOL0..
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
 // Some renderers reserve a strip of touches for iDrive. Draw one continuous rail even then.
-let edgeInset = 0, FILL = false, RAIL_W = RAIL0, X0 = TILE_X;
+let edgeInset = 0, edgeWhy = '', FILL = false, RAIL_W = RAIL0, X0 = TILE_X;
 let TW = 320, TH = 180, PITCH = 348;                     // tiles: 16:9 thumbs, four a row, the fifth peeking (inset())
 const PER_ROW = 4;
 let TILE_H = TH + 98;
@@ -167,6 +167,7 @@ mgu.run({
         let clockSeen = false, clockFrom = 'home';   // the wrong-clock warning: shown once this app session, left from there
         function show(m) {
             if (mode === 'browser' && m !== mode && browserP) browserP.cancelWatch();
+            if (m !== mode && wifiP && wifiP.on) wifiP.hide();
             if (m !== 'english' && mode === 'english') { practice.end(); englishTab = 'dictionary'; }
             if (mode === 'clock' && m !== 'clock') clockSeen = true;
             if (m !== mode) { dirty = true; if (laid.mode === mode && laid.where[focusKey]) backKey[mode] = focusKey; }   // (a tile of this page)
@@ -240,6 +241,7 @@ mgu.run({
         }
         let remote = null;   // the phone remote page (cap remote; below, with the other pages)
         let bridgeP = null;  // the phone bridge over the owner's server (cap bridge, service 0.5.18; bridge.js, below)
+        let wifiP = null;    // (0.7.20) the car's Wi-Fi: the pill on Home and its panel (cap wifi for requests; wifi.js, below)
         let browserP = null; // (0.7.10) the Browser page: web pages from a Chrome on the owner's server (cap browser; browser.js, below)
         let audioOnly = false;   // Audio only (the player's control, the phone): no picture asked, the sound plays on
         ctl.on('up', () => { model.setConnected(true); changed(); });
@@ -258,6 +260,7 @@ mgu.run({
             if (remote) remote.onMsg(m);
             if (bridgeP) bridgeP.onMsg(m);
             if (browserP) browserP.onMsg(m);
+            if (wifiP) wifiP.onMsg(m);
             if (m.ev === 'voice') voiceEv(m);
             if (m.ev === 'feed') feedsSave(m);
             if (m.ev === 'error') log.warn('jap-ridetube-d: ' + m.msg);
@@ -303,10 +306,10 @@ mgu.run({
         // writes it down; the words are searched as typed ones. An older service: the phone page
         let voiceAt = 0, voiceFor = null;   // voiceFor: 'browser' when the Browser page's microphone asked (its words opened there)
         function voiceStart() {
-            if (!model.can('voice_car')) { if (remote && model.can('remote')) { show('remote'); remote.refresh(); } return; }
-            if (Date.now() - voiceAt < 3000) return;
-            voiceAt = Date.now();
-            if (!ctl.send({ cmd: 'voice_listen', lang: 'auto' })) flash(translate('The RideTube service (jap-ridetube-d) is not running'));
+            // (0.7.20) never the car's own microphone (it does not work in the owner's car): the phone page, where the
+            // phone's microphone takes the words; voice_listen is not sent any more
+            voiceFor = null;
+            if (remote && (model.can('remote') || model.can('bridge'))) { show('remote'); remote.refresh(); ui.open('VIEW'); }
         }
         function voiceEv(m) {
             if (m.stage === 'listening') flash(translate('Speak now...'), 7000);
@@ -644,6 +647,7 @@ mgu.run({
         if (ctx.onTouch) ctx.onTouch((phase, sx, sy) => {
             // the Browser page's picture: a tap is a click on the web page, a drag scrolls it (browser.js)
             if (mode === 'browser' && browserP && browserP.touch(phase, sx, sy)) return true;
+            if (wifiP && wifiP.on && wifiP.touch(phase, sx, sy)) return true;   // (the password's keyboard)
             // (0.7.13) the race: a finger on the road (not on a control) moves the car a lane, toward its side
             if (phase === 1 && raceOn() && picArea) {
                 const x = sx / picArea.s, y = sy / picArea.s;
@@ -1004,6 +1008,7 @@ mgu.run({
         if (ctx.onBack) ctx.onBack((edge) => {
             if (mode === 'player') { goBack(browse); return true; }
             if (mode === 'browser' && edge && browserP && browserP.back()) return true;   // the web page's Back, else its start page
+            if (edge && wifiP && wifiP.on && wifiP.back()) return true;   // the Wi-Fi panel: its keyboard, then itself
             if (mode === 'channel' && edge) { goBack(chanFrom); return true; }
             if (mode === 'list' && edge) { goBack('pl'); return true; }
             if (edge && SEARCH_LINKS.some((link) => link[0] === mode)) { goBack('results'); return true; }
@@ -1166,7 +1171,9 @@ mgu.run({
             if (cv.own && model.can('browser')) rail.push(BROWSER);   // (0.7.10) the last entry: web pages and their videos
             const items = cv.own && model.active() ? rail.concat([PLAYING]) : rail;
             const n = items.length, pitch = cv.own ? Math.min(100, (bottom - 24) / n) : Math.min(100, (bottom - 156) / (n - 1));
-            const panel = cv.own && edgeInset > 0, left = panel ? 4 : 16, wide = panel ? RAIL_W - 12 : 92, inner = panel ? '#161616' : C.bg;
+            // (0.7.19) the whole screen drawn: the rail at its very edge, whoever the renderer gives the taps there (the app
+            // claims the whole width in any case; the owner wants no gap, and 0.7.16 worked so in his car)
+            const panel = cv.own && edgeInset > 0 && !FILL, left = panel || FILL ? 4 : 16, wide = panel ? RAIL_W - 12 : 92, inner = panel ? '#161616' : C.bg;
             if (panel) {
                 cv.fillRect(0, 0, RAIL_W, bottom, inner);
                 cv.fillRect(RAIL_W - 1, 0, 1, bottom, '#242424');
@@ -1179,7 +1186,7 @@ mgu.run({
                 glyph(cv, cx, cy - 8, c, bg);
                 cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 2 * (left + wide - cx) - 4, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
-                const hit = Math.max(left, edgeInset);
+                const hit = FILL ? left : Math.max(left, edgeInset);
                 if (cv.own) cv.target(hit, cy + 4 - th / 2, left + wide - hit, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
             });
         }
@@ -1509,6 +1516,7 @@ mgu.run({
         });
         if (ctx.onScroll) ctx.onScroll((dy) => {
             if (mode === 'browser') return browserP ? browserP.scroll(dy) : false;   // (the web page, on the server)
+            if (wifiP && wifiP.on) return false;
             if (!browsing()) return false;
             const st = vs(mode), y = Math.max(0, Math.min(st.max, st.sy + dy)), moved = y !== st.sy;
             st.sy = y;
@@ -1523,8 +1531,9 @@ mgu.run({
             const pl = cv.place;
             FILL = !!(pl && pl.scale && pl.ox === 0 && pl.oy === 0);
             const tx = pl && pl.touchX !== undefined ? pl.touchX : HMI.left;
+            edgeWhy = pl && pl.edge ? pl.edge : '';
             edgeInset = cv.own && pl && pl.scale ? Math.max(0, Math.ceil((tx - pl.ox) / pl.scale)) : 0;
-            RAIL_W = edgeInset ? Math.max(RAIL0, edgeInset + 82) : RAIL0;
+            RAIL_W = FILL ? RAIL0 - 12 : edgeInset ? Math.max(RAIL0, edgeInset + 82) : RAIL0;   // (the whole screen: the rail right at its edge)
             X0 = RAIL_W + TILE_X - RAIL0;
             MID = (RAIL_W + W) / 2;
             if (FILL || edgeInset) {
@@ -1541,13 +1550,15 @@ mgu.run({
         }
         let OFF = translate('The RideTube service (jap-ridetube-d) is not running');
         let OFF2 = translate('Install the RideTube service (jap-ridetube-d) from the MGU Store');
-        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? edgeInset === 0 : null), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
+        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? edgeInset === 0 : null), edgeWhy: () => edgeWhy, race: () => race.speed(), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
         // the phone bridge (bridge.js): the owner's phone, over the internet, through his server. It shows on the phone
         // what plays, the page here and the player's switches, and its actions run as taps here would
         bridgeP = require('./bridge')({ model, log, send: (o) => ctl.send(o),
             snapshot: () => ({
                 app: APP_VERSION, lang: getLanguage(),
-                screen: { mode, title: mode === 'channel' && model.chan ? model.chan.title : mode === 'list' && model.plist ? model.plist.title : mode === 'results' ? String(model.q || '') : '' },
+                // (Health check: what the phone page shows as its title says how this screen and the loading game run here)
+                screen: { mode, title: mode === 'health' ? 'меню: ' + (edgeInset ? 'отступ' : 'у края') + ' (' + edgeWhy + ')' + (race.speed().fps ? ' · игра ' + race.speed().fps + ' к/с' + (race.speed().lite ? ', меньше деталей' : '') : '')
+                    : mode === 'channel' && model.chan ? model.chan.title : mode === 'list' && model.plist ? model.plist.title : mode === 'results' ? String(model.q || '') : '' },
                 queue: upcoming(), channel: model.channel || (model.item(model.id) || {}).channel || '',
                 opts: { quality: String(settings.get('quality') || 'auto'), fill: settings.get('fill') !== false, repeat: repeatOn(), audio_only: audioOnly,
                     learn: paneMode === 'learn', shorts: !!settings.get('shorts'), members: !!settings.get('members') }
@@ -1590,10 +1601,13 @@ mgu.run({
         browserP = require('./browser')({ model, log, send: (o) => ctl.send(o), redraw: () => { dirty = true; kick(); }, flash, say, fit, clock, tri, C, W, H,
             get X0() { return X0; }, get TOP() { return TOP; }, get OFF() { return OFF; }, get OFF2() { return OFF2; }, focus: () => focusKey,
             setImage, decode: require('./jpeg'), file: path.join(ctx.dataDir, 'browser.json'), moving: () => parked.moving(),
-            spell: (title) => spell(ctx.app, title), toView: () => ui.open('VIEW'),
+            place: () => ctx.display && ctx.display.place,
             voice: () => { voiceFor = 'browser'; voiceStart(); }, play: (id, it) => play(id, it),
             visible: () => mode === 'browser' && ui.isVisible('VIEW') });
         PAGES.browser = browserP.draw;
+        wifiP = require('./wifi')({ model, send: (o) => ctl.send(o), redraw: () => { dirty = true; kick(); }, flash, fit, C, W, H, focus: () => focusKey,
+            get X0() { return X0; }, get TOP() { return TOP; }, moving: () => parked.moving(), place: () => ctx.display && ctx.display.place });
+        setInterval(() => { try { if (ui.isVisible('VIEW')) wifiP.tick(); } catch (e) { log.error('wifi', e); } }, 500);
         // a phone action, as a tap: a search shows its results, a video plays
         remote.onDo = (a) => { if (a.do === 'search') search(a.q, true); else play(a.id); changed(); };
         // the Search page (search.js): its row of tiles, then the results. A search just run, answered: the results
@@ -2390,8 +2404,12 @@ mgu.run({
                 if (mode === 'player' && cv.own && cv.place && cv.place.full) drawFull(cv);
                 else {
                     if (browsing()) drawRail(cv);
-                    if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'results') drawResults(cv);
+                    const wf = wifiP && cv.own && browsing() && mode !== 'browser' ? wifiP : null;
+                    if (wf && wf.on) wf.draw(cv);
+                    else if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'results') drawResults(cv);
                     else if (mode === 'pl') drawPlaylists(cv); else if (mode === 'list') drawPlaylist(cv); else if (mode === 'logs') drawLogs(cv); else if (mode === 'clock') drawClock(cv); else if (mode === 'news') drawNews(cv); else if (PAGES[mode]) PAGES[mode](cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
+                    // the car's internet, top right: on Home always, on the other pages while there is none
+                    if (wf && !wf.on && (mode === 'home' || (isFeed(mode) || mode === 'results' || mode === 'pl') && wf.says() && !wf.says().online)) wf.pill(cv, W - 22, TOP + 2);
                     if (browsing() && note && now < note.until) {
                         const nt = note.text, nw = cv.textWidth(nt, 26, LIT) + 60, ny = H + (cv.own ? cv.extra : 0) - 96;
                         cv.roundRect(MID - nw / 2, ny, nw, 64, 32, '#4a3a10');

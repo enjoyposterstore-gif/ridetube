@@ -33,6 +33,8 @@ const D0 = 2.6, DFAR = 150, SEG = 3, DP = 3.2;               // m: the near plan
 const CAR_W = 1.9, CAR_L = 4.4, HIT_AHEAD = 2.0, HIT_BEHIND = 3.0;   // m: a car in our lane hits from 2 m ahead of our rear to 3 m behind it
 const V0 = 25, VMAX = 60, ACC = 0.8, VT = 12;   // m/s: the start, the top, the gain a second, the traffic
 const AGAIN_MS = 900;                                         // a crash: presses wait this long (a press meant for the lane doesn't restart)
+const PAIRS = 36;                                             // m: from here on the road is drawn two slices at a time
+const SLOW_MS = 21, SLOW_FRAMES = 90;                         // a screen that takes a frame less often than this (the mean of so many): less detail
 const GONE_MS = 3000;                                         // not drawn this long: the next draw starts afresh (another video)
 const BOOST_S = 5, BOOST_DV = 14;                             // the M boost: its seconds, its m/s more
 // the fork, from its nose (u = z - zf, m): the gantry, the hatched middle lane, the cushion's half width; the branches part
@@ -103,6 +105,8 @@ const LOC_KEYS = Object.keys(LOCS);
 
 const KERB = [[129, 196, 255], [28, 95, 160], [231, 34, 46]];   // the M stripes: light blue, dark blue, red
 const POLE = [70, 76, 92];
+const LEAVES = [[-3.0, 0.8], [-2.2, -0.6], [-0.6, -1.2], [1.0, -1.1], [2.4, -0.4], [3.0, 1.0]];   // a palm's
+const FIRS = [[1.0, 2.0, 3.8], [2.4, 1.6, 5.4], [3.8, 1.15, 6.9]];                                // a pine's tiers
 const BOLD = { literal: true, font: 'bold' }, LIT = { literal: true };
 
 // a small deterministic generator (the backdrops look the same each time), a hash (what stands by the road, by its slice)
@@ -137,7 +141,7 @@ function backdrops() {
     };
     const roll = (amp, base, f1, f2, ph) => {
         const pts = [];
-        for (let x = 0; x <= SPAN; x += 48) pts.push([x, base + amp * (0.6 * Math.sin(2 * Math.PI * x / SPAN * f1 + ph) + 0.4 * Math.sin(2 * Math.PI * x / SPAN * f2 + ph * 2)), false]);
+        for (let x = 0; x <= SPAN; x += 60) pts.push([x, base + amp * (0.6 * Math.sin(2 * Math.PI * x / SPAN * f1 + ph) + 0.4 * Math.sin(2 * Math.PI * x / SPAN * f2 + ph * 2)), false]);
         return pts;
     };
     const mesas = (lo, hi) => {
@@ -170,7 +174,7 @@ function backdrops() {
 
 module.exports = function racePage(o) {
     const now = o.now || Date.now, rnd = o.rand || Math.random;
-    let best = 0, chapter = 0, progress = 0, saved = '';
+    let best = 0, chapter = 0, progress = 0, saved = '', writing = false, writes = 0;
     const mission = () => ROUTE[chapter % ROUTE.length];
     const goal = () => mission()[3] * (1 + Math.min(3, Math.floor(chapter / ROUTE.length)));
     try {
@@ -179,11 +183,24 @@ module.exports = function racePage(o) {
         if (Number.isSafeInteger(j.chapter) && j.chapter >= 0) chapter = j.chapter;
         if (Number.isFinite(j.progress) && j.progress > 0 && j.progress < goal()) progress = j.progress;
     } catch (e) { /* first run */ }
-    function bank() {
+    // later: in a run, every 5 s - the write goes on beside the frames (a disk that takes its time held one up)
+    function bank(later) {
         const data = JSON.stringify({ best, chapter, progress: Math.floor(progress) });
         if (data === saved || !g || g.mode === 'ready') return;
+        const bad = (e) => { if (o.log) o.log.warn('race: ' + e.message); };
+        if (later) {
+            if (writing) return;
+            const tmp = o.file + '.run', turn = ++writes;
+            writing = true;
+            fs.writeFile(tmp, data, (e) => {
+                if (e || turn !== writes) { writing = false; if (e) bad(e); return; }   // (a newer one was written meanwhile)
+                fs.rename(tmp, o.file, (e2) => { writing = false; if (e2) bad(e2); else if (turn === writes) saved = data; });
+            });
+            return;
+        }
+        writes++;
         try { fs.writeFileSync(o.file + '.tmp', data); fs.renameSync(o.file + '.tmp', o.file); saved = data; }
-        catch (e) { if (o.log) o.log.warn('race: ' + e.message); }
+        catch (e) { bad(e); }
     }
     function advance(unit, amount) {
         if (unit !== mission()[2]) return;
@@ -197,6 +214,8 @@ module.exports = function racePage(o) {
     }
     const BK = backdrops();
     let g = null, lastT = 0, carX = 0, carY = 0;
+    // the frames' clock: the mean frame time, the time not yet shown; lite: the screen can't keep up, less detail from here on
+    let mean = 0, owed = 0, slowN = 0, slowT = 0, lite = false, fps = 0;
     // this frame's view, the road's boundaries (distance, sideways offset, elevation, px a metre, y), a reused quad
     const V = { w: 0, h: 0, hy: 0, F: 1, K: 1, cx: 0 };
     const B = { n: 0, d: new Float64Array(64), o: new Float64Array(64), e: new Float64Array(64), s: new Float64Array(64), y: new Float64Array(64) };
@@ -212,8 +231,8 @@ module.exports = function racePage(o) {
     // the road's offset (AO) and elevation (AE) d m ahead, between its boundaries; a point on it (PX, PY)
     let AO = 0, AE = 0, PX = 0, PY = 0;
     function at(d) {
-        let j = 0;
-        if (d > B.d[1]) j = Math.min(B.n - 2, 1 + Math.floor((d - B.d[1]) / SEG));
+        let j = 0, hi = B.n - 1;                         // (far off the boundaries are two slices apart: found by halving)
+        while (hi - j > 1) { const m = (j + hi) >> 1; if (B.d[m] <= d) j = m; else hi = m; }
         const d0 = B.d[j], d1 = B.d[j + 1], t = clamp((d - d0) / (d1 - d0), 0, 1);
         AO = B.o[j] + (B.o[j + 1] - B.o[j]) * t; AE = B.e[j] + (B.e[j + 1] - B.e[j]) * t;
     }
@@ -425,7 +444,7 @@ module.exports = function racePage(o) {
             advance('м', v * dt);
             g.score = Math.floor(g.pts) + g.bonus;
             if (g.score > best) { best = g.score; g.newBest = true; }
-            if (g.reward === t || t - g.banked > 5) { g.banked = t; bank(); }   // (the app may be closed with the video ready)
+            if (g.reward === t || t - g.banked > 5) { g.banked = t; bank(true); }   // (the app may be closed with the video ready)
         }
         // a new location reached (out of the tunnel): its name; +500 in a run
         const cur = stageAt(g.dist);
@@ -449,7 +468,13 @@ module.exports = function racePage(o) {
         const nNear = Math.floor((g.dist + D0 * 0.9) / SEG) + 1, nFar = Math.ceil((g.dist + DFAR) / SEG);
         let n = 0;
         B.d[n++] = D0 * 0.9;
-        for (let q = nNear; q < nFar && n < 62; q++) B.d[n++] = q * SEG - g.dist;
+        for (let q = nNear; q < nFar && n < 62; q++) {
+            const d = q * SEG - g.dist;
+            // far off a slice is a pixel or two high: two in one, on the even boundaries (so the lane dashes and the
+            // ground's shades, which go in pairs, stay where they are)
+            if (d > (lite ? 24 : PAIRS) && (q & 1)) continue;
+            B.d[n++] = d;
+        }
         B.d[n++] = DFAR;
         B.n = n;
         let off = 0, slope = 0, dp = 0;
@@ -469,7 +494,7 @@ module.exports = function racePage(o) {
         const A = j + 1, dA = B.d[A], dB = B.d[j], yA = B.y[A], yB = B.y[j];
         if (yB <= yA + 0.05) return;                                        // behind a crest: faces away
         const zA = g.dist + dA, zB = g.dist + dB, zm = (zA + zB) / 2, n = Math.floor(zm / SEG);
-        if (tunnelAt(zm)) return tunnelSlice(cv, j, n);
+        if (tunnelAt(zm)) return tunnelSlice(cv, j, dA - dB > SEG * 1.5 ? n - 1 : n);   // (a pair: its first slice, the one with the lamps)
         const st = stageAt(zm), L = LOCS[st.loc], k = haze(dA, L), w = V.w;
         // the ground; the coast: the sea beyond a beach on the left, the sun's glint on it; neon: its grid
         const gcol = mix(L.ground[(n >> 1) & 1], L.fog, k);
@@ -497,7 +522,7 @@ module.exports = function racePage(o) {
             return;
         }
         // Wheel tracks and wet-road highlights follow the projected curve.
-        if (kind === MAIN && j < 14 && !st.side) {
+        if (kind === MAIN && j < 8 && !st.side && !lite) {
             for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b += 2) {
                 const p = a * LANE_W + b * 0.79;
                 band(cv, j, p - 0.13, p + 0.13, p - 0.13, p + 0.13, RGB(0, 3, 11, 17));
@@ -655,13 +680,15 @@ module.exports = function racePage(o) {
     function tree(cv, x, y, sc, k, L) {
         cv.fillRect(x - 0.2 * sc, y - 2.6 * sc, 0.4 * sc, 2.6 * sc, mix([92, 64, 40], L.fog, k));
         const c1 = mix([46, 104, 46], L.fog, k), c2 = mix([62, 128, 56], L.fog, k);
+        if (sc < 5) { cv.circle(x - 0.2 * sc, y - 3.5 * sc, 1.9 * sc, c1); cv.circle(x + 0.4 * sc, y - 4.1 * sc, 1.5 * sc, c2); return; }
         cv.circle(x, y - 3.8 * sc, 1.9 * sc, c1); cv.circle(x - 1.0 * sc, y - 3.1 * sc, 1.3 * sc, c1);
         cv.circle(x + 1.0 * sc, y - 3.2 * sc, 1.35 * sc, c2); cv.circle(x + 0.3 * sc, y - 4.5 * sc, 1.2 * sc, c2);
     }
     function pine(cv, x, y, sc, k, L, snowy) {
         cv.fillRect(x - 0.15 * sc, y - 1.2 * sc, 0.3 * sc, 1.2 * sc, mix([80, 56, 36], L.fog, k));
         const c = mix(snowy ? [28, 66, 54] : [34, 86, 52], L.fog, k), w = mix([244, 248, 255], L.fog, k * 0.7);
-        [[1.0, 2.0, 3.8], [2.4, 1.6, 5.4], [3.8, 1.15, 6.9]].forEach((t) => {
+        FIRS.forEach((t, i) => {
+            if (sc < 5 && i === 1) return;                // (far off: two tiers)
             q4(cv, x - t[1] * sc, y - t[0] * sc, x + t[1] * sc, y - t[0] * sc, x, y - t[2] * sc, x, y - t[2] * sc, c);
             if (snowy) { const m = t[2] - (t[2] - t[0]) * 0.4; q4(cv, x - t[1] * 0.42 * sc, y - m * sc, x + t[1] * 0.42 * sc, y - m * sc, x, y - t[2] * sc, x, y - t[2] * sc, w); }
         });
@@ -679,8 +706,10 @@ module.exports = function racePage(o) {
     function palm(cv, x, y, sc, k, L, s, v) {
         const H = (6.5 + v * 2) * sc, tr = mix([116, 88, 60], L.fog, k), lf = mix([40, 122, 62], L.fog, k);
         const tx = x + s * 1.8 * sc, ty = y - H;
-        cv.polyline([[x, y], [x + s * 0.4 * sc, y - H * 0.35], [x + s * 1.0 * sc, y - H * 0.7], [tx, ty]], Math.max(1.5, 0.42 * sc), tr);
-        [[-3.0, 0.8], [-2.2, -0.6], [-0.6, -1.2], [1.0, -1.1], [2.4, -0.4], [3.0, 1.0]].forEach((f) => {
+        if (sc < 5) cv.line(x, y, tx, ty, Math.max(1.5, 0.42 * sc), tr);
+        else cv.polyline([[x, y], [x + s * 0.4 * sc, y - H * 0.35], [x + s * 1.0 * sc, y - H * 0.7], [tx, ty]], Math.max(1.5, 0.42 * sc), tr);
+        LEAVES.forEach((f, i) => {
+            if (sc < 5) { if (i !== 1 && i !== 4) cv.line(tx, ty, tx + f[0] * 0.85 * sc, ty + (f[1] + 0.3) * sc, Math.max(1.5, 0.5 * sc), lf); return; }
             cv.polyline([[tx, ty], [tx + f[0] * 0.5 * sc, ty + (f[1] * 0.5 - 0.5) * sc], [tx + f[0] * sc, ty + (f[1] + 0.9) * sc]], Math.max(1.5, 0.4 * sc), lf);
         });
     }
@@ -811,7 +840,7 @@ module.exports = function racePage(o) {
     }
     // Rear view of the G20 LCI. Coordinates use metres above the road, with body roll around the rear axle.
     function veh(cv, x, y, sc, c, k, L) {
-        if (sc > 34) return bmw(cv, x, y, sc, 0, { lit: L.lit });
+        if (sc > (lite ? 70 : 34)) return bmw(cv, x, y, sc, 0, { lit: L.lit });
         const w = sc * 0.94;
         cv.roundRect(x - w, y - sc * 1.02, w * 2, sc, sc * 0.18, mix([9, 11, 16], L.fog, k));
         q4(cv, x - w * 0.9, y - sc, x - w * 0.6, y - sc * 1.42, x + w * 0.6, y - sc * 1.42,
@@ -832,7 +861,7 @@ module.exports = function racePage(o) {
         const bar = (a, z, w, h, r, col) => cv.roundRect(X(a, z), Y(z), w * sc, h * sc, r * sc, col);
         const strip = (z, a, z2, b, color) => q4(cv, X(-a, z), Y(z), X(a, z), Y(z), X(b, z2), Y(z2), X(-b, z2), Y(z2), color);
         const ink = RGB(5, 6, 9), glass = RGB(13, 19, 28), light = RGB(165, 181, 200);
-        const glint = 0.5 + 0.5 * Math.sin(g.dist * 0.16);
+        const glint = 0.5 + 0.5 * Math.sin(g.dist * 0.16), fine = sc > 72;
         const metal = RGB(56 + 30 * glint, 68 + 33 * glint, 85 + 40 * glint);
         bar(-1.06, 0.102, 2.12, 0.174, 0.087, RGB(0, 0, 0, 105));
         bar(-0.92, 0.075, 1.84, 0.094, 0.047, RGB(0, 0, 0, 165));
@@ -840,17 +869,17 @@ module.exports = function racePage(o) {
             bar(s * 0.789 - 0.124, 0.394, 0.248, 0.398, 0.046, ink);
             bar(s * 0.79 - 0.08, 0.29, 0.16, 0.248, 0.025, RGB(15, 16, 19));
             bar(s * 0.921 - 0.104, 1.049, 0.208, 0.087, 0.043, ink);
-            bar(s * 0.94 - 0.064, 1.04, 0.128, 0.014, 0.006, metal);
+            if (fine) bar(s * 0.94 - 0.064, 1.04, 0.128, 0.014, 0.006, metal);
         }
         // Curved roofline, shark fin, shaded window, headrests and heating wires.
         strip(1.398, 0.043, 1.465, 0.012, ink);
-        strip(1.384, 0.49, 1.412, 0.32, metal);
+        if (fine) strip(1.384, 0.49, 1.412, 0.32, metal);
         strip(1.357, 0.572, 1.389, 0.49, RGB(54, 63, 78));
         strip(1.028, 0.851, 1.358, 0.571, ink);
         strip(1.047, 0.737, 1.336, 0.529, RGB(41, 55, 71));
         strip(1.045, 0.735, 1.24, 0.599, glass);
-        for (let i = -1; i <= 1; i++) bar(i * 0.377 - 0.095, 1.157 - (i === 0 ? 0.025 : 0), 0.19, 0.109, 0.035, RGB(9, 13, 20));
-        if (sc > 60) for (let j = 0; j < 6; j++) {
+        if (fine) for (let i = -1; i <= 1; i++) bar(i * 0.377 - 0.095, 1.157 - (i === 0 ? 0.025 : 0), 0.19, 0.109, 0.035, RGB(9, 13, 20));
+        if (fine) for (let j = 0; j < 6; j++) {
             const h = 1.076 + 0.04 * j, w = 0.692 - j * 0.026;
             cv.line(X(-w, h), Y(h), X(w, h), Y(h), 0.65, RGB(222, 217, 210, 44));
         }
@@ -861,45 +890,42 @@ module.exports = function racePage(o) {
         strip(0.51, 0.94, 0.856, 0.934, RGB(8, 10, 16));
         strip(0.856, 0.934, 1.03, 0.851, RGB(21, 26, 36));
         strip(1.021, 0.848, 1.052, 0.737, metal);
-        strip(0.996, 0.886, 1.03, 0.855, ink);
-        strip(0.962, 0.78, 0.987, 0.878, RGB(48, 55, 68));
+        if (fine) { strip(0.996, 0.886, 1.03, 0.855, ink); strip(0.962, 0.78, 0.987, 0.878, RGB(48, 55, 68)); }
         strip(0.736, 0.421, 0.796, 0.5, RGB(25, 30, 39));
         strip(0.598, 0.379, 0.738, 0.421, ink);
         strip(0.515, 0.911, 0.54, 0.747, metal);
         strip(0.431, 0.871, 0.51, 0.912, RGB(24, 28, 36));
         strip(0.185, 0.834, 0.36, 0.55, ink);
-        for (let i = -2; i <= 2; i++) bar(i * 0.155 - 0.01, 0.3, 0.02, 0.134, 0.008, RGB(52, 58, 66));
+        if (fine) for (let i = -2; i <= 2; i++) bar(i * 0.155 - 0.01, 0.3, 0.02, 0.134, 0.008, RGB(52, 58, 66));
         for (let s = -1; s <= 1; s += 2) {
             const q = (a,b,c,d,e,f,h,j,col) => q4(cv, X(s*a,b),Y(b), X(s*c,d),Y(d), X(s*e,f),Y(f), X(s*h,j),Y(j),col);
             const line = (a,b,c,d,t,col) => cv.line(X(s*a,b),Y(b),X(s*c,d),Y(d),t*sc,col);
-            line(0.563,1.345,0.806,1.045,0.014,metal);
-            q(0.36,1.32, 0.47,1.32, 0.54,1.06, 0.23,1.06, RGB(186,219,255,14 + glint*19));
+            if (fine) line(0.563,1.345,0.806,1.045,0.014,metal);
+            if (fine) q(0.36,1.32, 0.47,1.32, 0.54,1.06, 0.23,1.06, RGB(186,219,255,14 + glint*19));
             q(0.909,0.753, 0.932,0.769, 0.925,0.52, 0.736,0.551, RGB(37,44,57));
-            line(0.922,0.709,0.909,0.543,0.015,metal);
-            line(0.53,0.808,0.449,0.558,0.01,RGB(50,55,67));
+            if (fine) { line(0.922,0.709,0.909,0.543,0.015,metal); line(0.53,0.808,0.449,0.558,0.01,RGB(50,55,67)); }
             q(0.743,0.47, 0.912,0.495, 0.882,0.293, 0.661,0.368, ink);
             line(0.84,0.453,0.813,0.346,0.031,RGB(164,11,27));
             // Smoked two-piece lamps, broad outer turn and thin inner LED ribbon.
             q(0.938,0.956, 0.42,0.924, 0.462,0.816, 0.905,0.761, RGB(61,5,16));
             q(0.902,0.941, 0.48,0.912, 0.508,0.86, 0.837,0.829, ink);
-            line(0.919,0.945,0.442,0.918,0.013,RGB(206,13,36));
+            if (fine) line(0.919,0.945,0.442,0.918,0.013,RGB(206,13,36));
             const red = fx.brake ? RGB(255,91,59) : RGB(255,14,42);
             line(0.905,0.933,0.848,0.807,0.052,red);
             line(0.863,0.811,0.45,0.853,0.034,red);
-            line(0.842,0.81,0.49,0.849,0.01,RGB(255,172,146));
-            line(0.663,0.937,0.65,0.805,0.011,ink);
+            if (fine) { line(0.842,0.81,0.49,0.849,0.01,RGB(255,172,146)); line(0.663,0.937,0.65,0.805,0.011,ink); }
             if (fx.lit || fx.brake) {
                 line(0.888,0.874,0.503,0.86,0.158,RGB(255,23,36,fx.brake ? 74 : 28));
                 q(0.86,0.019,0.63,0.021,0.521,-0.21,0.99,-0.18,RGB(255,18,23,fx.brake ? 55 : 18));
             }
             q(0.505,0.296,0.852,0.323,0.812,0.171,0.572,0.171, light);
             q(0.534,0.281,0.825,0.303,0.795,0.193,0.583,0.193, ink);
-            line(0.611,0.211,0.776,0.211,0.014,metal);
+            if (fine) line(0.611,0.211,0.776,0.211,0.014,metal);
             if (fx.boost) cv.circle(X(s*0.678,0.23),Y(0.23),sc*(0.073+0.017*Math.cos(g.t*35+s)),RGB(126,201,255,221));
         }
         const bx = X(0,0.888), by = Y(0.888), br = sc * 0.051;
         cv.circle(bx,by,br,light); cv.circle(bx,by,br*0.86,ink); cv.circle(bx,by,br*0.683,RGB(242,245,255));
-        for (let j = 0; j < 2; j++) cv.arc(bx,by,0,br*0.68,180*j,90+180*j,RGB(25,117,221));
+        if (br > 2) for (let j = 0; j < 2; j++) cv.arc(bx,by,0,br*0.68,180*j,90+180*j,RGB(25,117,221));
         bar(-0.272,0.736,0.544,0.119,0.013,RGB(219,224,227));
         bar(-0.269,0.736,0.049,0.119,0.009,RGB(21,64,156));
         if (sc > 65) {
@@ -989,9 +1015,10 @@ module.exports = function racePage(o) {
         }
         case 'aurora': {
             stars(cv,w,hy,1,'#ffffffcd','#dce7ff99');
-            for (let j=0; j<2; j++) for (let i=0; i<64; i++) {
-                const a=i*0.14+g.t*0.28+j*1.8, x=w*i/64, y=hy*(0.41+0.16*Math.cos(a)+j*0.15);
-                cv.gradientRect(x,y-106,w/64,110,j ? AURORA_BLUE : AURORA_GREEN);
+            const cols = lite ? 24 : 40;
+            for (let j=0; j<2; j++) for (let i=0; i<cols; i++) {
+                const a=i*8.96/cols+g.t*0.28+j*1.8, x=w*i/cols, y=hy*(0.41+0.16*Math.cos(a)+j*0.15);
+                cv.gradientRect(x,y-106,w/cols,110,j ? AURORA_BLUE : AURORA_GREEN);
             }
             ridge(cv,BK.peaks.far,0.13,hy,w,'#34566f','#b5dbed');
             ridge(cv,BK.peaks.near,0.27,hy,w,'#152a48','#7d9bb9'); break;
@@ -1035,9 +1062,10 @@ module.exports = function racePage(o) {
         }
     }
     function weather(cv, w, h, kind, dt) {
-        if (!g.wx || g.wx.kind !== kind) { const a = []; for (let i = 0; i < 70; i++) a.push({ x: rnd() * w, y: rnd() * h, s: 1.5 + rnd() * 2.5, v: 0.5 + rnd() * 0.8, ph: rnd() * 6.3 }); g.wx = { kind, a }; }
+        if (!g.wx || g.wx.kind !== kind) { const a = []; for (let i = 0; i < 56; i++) a.push({ x: rnd() * w, y: rnd() * h, s: 1.5 + rnd() * 2.5, v: 0.5 + rnd() * 0.8, ph: rnd() * 6.3 }); g.wx = { kind, a }; }
         const sp = (g.v + g.vb) / 40;
-        g.wx.a.forEach((p) => {
+        g.wx.a.forEach((p, i) => {
+            if (lite && (i & 1)) return;
             if (kind === 'snow') { p.y += (60 + 90 * p.v) * (0.6 + sp * 0.6) * dt; p.x += (Math.sin(g.t * 1.3 + p.ph) * 22 + (p.x - w / 2) * sp * 0.5) * dt; }
             else { p.y += 950 * p.v * dt; p.x += ((p.x - w / 2) * sp * 0.4 - 60) * dt; }
             if (p.y > h) { p.y -= h + 20; p.x = rnd() * w; }
@@ -1164,12 +1192,27 @@ module.exports = function racePage(o) {
         hud(cv, w, h, left, opts);
     }
 
+    // is the screen keeping up? (a run only: a still page is drawn less often on purpose)
+    function pace(ms) {
+        if (lite || g.mode !== 'run' || ms <= 0 || ms > 200) { slowN = slowT = 0; return; }
+        slowT += ms;
+        if (++slowN < SLOW_FRAMES) return;
+        if (slowT / slowN > SLOW_MS) { lite = true; if (o.log && o.log.info) o.log.info('race: ' + Math.round(slowT / slowN) + ' ms a frame - less detail'); }
+        fps = Math.round(1000 * slowN / slowT); slowN = slowT = 0;
+    }
     // one frame: the time since the last one moves the world (at most 50 ms: a stall doesn't teleport the traffic)
     function draw(cv, w, h, opts) {
         opts = opts || {};
         const t = now();
         if (!g || t - lastT > GONE_MS) { bank(); fresh(); lastT = t; }
-        const dt = Math.min(0.05, Math.max(0, (t - lastT) / 1000));
+        const raw = Math.min(0.05, Math.max(0, (t - lastT) / 1000));
+        pace(t - lastT);
+        // the frames come evenly, the moments this runs don't (a few ms early or late, the clock in whole ms): the world
+        // moves by the mean frame time, what is left over goes in bit by bit
+        mean = mean && Math.abs(raw - mean) < 0.012 ? mean + (raw - mean) * 0.1 : raw;
+        owed += raw;
+        const dt = Math.abs(owed - mean) > 0.03 ? owed : Math.max(0, mean + (owed - mean) * 0.15);
+        owed -= dt;
         step(dt);
         lastT = t;
         scene(cv, w, h, opts, dt);
@@ -1179,6 +1222,7 @@ module.exports = function racePage(o) {
         finish() { bank(); g = null; },
 
         best: () => best,
+        speed: () => ({ fps, lite }),   // how it ran (the frames a second of the last 90, less detail or not)
         state: () => {
             if (!g) return null;
             const st = stageAt(g.dist);

@@ -38,13 +38,13 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.6.1';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.6.2';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-15';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload', 'browser'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'learn', 'voice', 'dictionary', 'practice', 'phrases', 'bridge', 'voice_car', 'upload', 'browser', 'wifi'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay: the only place reports go. A URL with a query is posted to as it is (the owner's server, which
 // keeps them for its logs.php), else <url>/v1/report (the relay's protocol). MGU_YT_REPORT_URL or opts.reportUrl override it
@@ -98,6 +98,7 @@ function defaults() {
         warmMs: 600000,      // ... for this long after the app's last command
         infoMaxMs: 1500000,
         leaseFile: '/run/mgu-uplink/lease.json',
+        uplinkDir: env.MGU_YT_UPLINK || '/run/mgu-uplink',   // wifi.js: the uplink's status.json and requests socket
         storeConf: proxy.STORE_CONF,   // the MGU Store's settings: its `proxy` line carries RideTube's traffic too (proxy.js)
         ytdlpFirstMs: 120000,      // yt-dlp updates (ytfetch.py update): looked for this long after start,
         ytdlpEveryMs: 86400000,    // ... then once a day,
@@ -1479,6 +1480,9 @@ function Daemon(o) {
     this.fetchUid = null;
     this.webUid = null;    // the phone remote's server (remote.js), picked when it is first turned on
     this.relays = [];      // relay.js: another app's sync through our internet (0.6.1)
+    // wifi.js (0.6.2): the car's Wi-Fi for the app, and the search for a saved network while there is no internet
+    this.wifi = new (require('./wifi.js').Wifi)({ log: (l) => this.log(l), emit: (m) => this.emit(m), dir: this.opts.uplinkDir,
+        stateFile: path.join(this.opts.stateDir, 'wifi.json'), now: this.opts.now, tickMs: this.opts.wifiTickMs });
     this.practice = new (require('./practice').Practice)({
         audio: this.audio, emit: (m) => this.emit(m), dir: () => this.ram || this.opts.cacheDir,
         shared: () => this.sockShared(), key: () => this.geminiKey(), gradeUrl: this.opts.geminiUrl || GEMINI_URL,
@@ -1908,6 +1912,7 @@ Daemon.prototype.start = async function () {
     this.log(this.ram ? 'video windows in RAM: ' + this.ram : 'video windows on flash: no tmpfs mounted at ' + this.opts.ramDir);
     this.listen();
     this.startRelays();
+    this.wifi.start();
     this.rc.cleanup();   // a phone remote rule an earlier run left (a crash): removed; nothing listens until it is turned on
     // the uplink learns our fetch uid at start (its 5 s rescan), before anyone signs in
     if (this.childFetch && this.fetchUid === null) { try { this.fetchUid = pickFetchUid(this.opts); } catch (e) { this.log('internet uid: ' + e.message); } }
@@ -2098,6 +2103,7 @@ Daemon.prototype.onClient = function (c) {
         old.destroy();
     }
     this.client = c;
+    this.wifi.client(true);
     this.hl = this.gl = null;   // hello's lang and region hold for this connection only
     // so does `loop`: the app says it again after hello. A client replacing another mid-video carries it over until
     // then ('carried'), so the video does not end in between; a carried loop ends with that video (stop)
@@ -2121,6 +2127,7 @@ Daemon.prototype.onClient = function (c) {
         this.client = null;
         this.log('client gone: stop');
         this.bridge.appGone();
+        this.wifi.client(false);
         this.practice.cancel();
         this.rc.off('the app went away');
         this.stop('idle').catch((e) => this.log('stop: ' + e));
@@ -2187,6 +2194,7 @@ Daemon.prototype.onLine = function (line) {
     case 'bridge': return this.bridge.setOn(m.on);
     case 'voice_listen': return this.voiceListen(m.lang);
     case 'browse': return this.browse(m);   // 0.6.0: the browser page
+    case 'wifi': return this.wifi.command(m);   // 0.6.2: the car's Wi-Fi (wifi.js)
     default: return this.emit({ ev: 'error', msg: 'unknown cmd ' + m.cmd });
     }
 };
@@ -5014,6 +5022,7 @@ Daemon.prototype.close = async function () {
     this.account.close();
     this.bridge.close();
     this.relays.forEach((r) => r.close());
+    this.wifi.close();
     if (this.bridgeChild) { try { this.bridgeChild.child.kill('SIGKILL'); } catch (e) { /* gone */ } this.bridgeChild = null; }
     const rc = this.rc.close();   // the phone remote off and its rule removed, alongside the audio release (4 s exit)
     await Promise.all([this.stop(null), this.stopDownload(), this.stopPull(), practiceReleased]);

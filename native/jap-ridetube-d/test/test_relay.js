@@ -166,10 +166,9 @@ async function main() {
         assert.deepStrictEqual(sent.pop(), ['POST', 'https://crmka.ecom-course.online/tools/car-parts/trips/api.php', { a: 'sync' }]);
     });
 
-    await t('daemon: VERSION 0.6.1, component.json the same, relay.js packaged', async () => {
+    await t('daemon: VERSION and component.json the same, relay.js packaged', async () => {
         const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'component.json'), 'utf8'));
-        assert.strictEqual(ytdjs.VERSION, '0.6.1');
-        assert.strictEqual(comp.version, '0.6.1');
+        assert.strictEqual(comp.version, ytdjs.VERSION);
         assert.ok(comp.files.some((f) => f.path === 'relay.js' && f.from === 'relay.js'), 'relay.js in component.json files');
     });
 

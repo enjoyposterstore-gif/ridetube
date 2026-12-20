@@ -51,7 +51,7 @@ module.exports = function bridgePage(o) {
                 case 'download': if (VID_RE.test(String(m.id))) a.download(m.id); break;
                 case 'remove': if (VID_RE.test(String(m.id))) a.remove(m.id); break;
                 case 'setting': a.setting(String(m.key), m.value === true); break;
-                case 'voice': a.voice(); break;
+                case 'voice': break;   // (0.7.20) the car's microphone is not used: the phone page records by itself
                 default: return;
                 }
                 o.log.info('phone: ' + m.do);
