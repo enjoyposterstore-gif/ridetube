@@ -76,7 +76,11 @@ module.exports = function browserPage(o) {
         tilesIn: null, tilesT: null,   // tiles come, decoded one at a time
         favDel: null,     // a favourite's X pressed once: {url, until}
     };
-    let seq = 0, favs = loadFavs();
+    let seq = 0, favs = loadFavs(), scan = null;
+    function cancelWatch() {
+        if (scan) clearTimeout(scan.timer);
+        scan = null; st.watching = false;
+    }
     const pending = new Map();   // seq -> op
 
     function loadFavs() {
@@ -97,13 +101,14 @@ module.exports = function browserPage(o) {
         return { w: Math.max(320, Math.min(2000, Math.round(a.w * a.s))), h: Math.max(160, Math.min(1000, Math.round(a.h * a.s))) };
     }
     function ask(op, extra) {
+        if (/^(open|back|forward|reload|click|home|stop)$/.test(op)) cancelWatch();
         if (!model.connected) { o.flash(o.OFF); return false; }
         const n = ++seq, sz = size(), v = st.view, p = st.pic;
         const m = Object.assign({ cmd: 'browse', seq: n, op, w: sz.w, h: sz.h, img: st.tl ? st.tv : true, sv: p && v && p.boot === v.boot ? p.sv : 0 }, extra || {});
         if (!o.send(m)) { o.flash(o.OFF); return false; }
         pending.set(n, op);
         if (op === 'state') st.polling = true; else st.busy++;
-        if (op === 'watch') st.watching = true;
+        if (op === 'watch') { scan.seq = n; st.watching = true; }
         o.redraw();
         return true;
     }
@@ -123,6 +128,7 @@ module.exports = function browserPage(o) {
         if (!v || m.boot !== v.boot || num(m.v) >= v.v) {
             // another page: no scroll or tiles of the last one
             if (v && str(m.url, 4000) !== v.url) { st.want = null; st.tiles = null; st.tilesIn = null; }
+            if (scan && (scan.url !== m.url || scan.boot !== m.boot || m.drm || (m.watch && m.watch.dur_s === -1))) cancelWatch();
             const w = m.watch && typeof m.watch === 'object' ? m.watch : null;
             st.view = {
                 v: num(m.v), boot: str(m.boot, 16), url: str(m.url, 4000), title: str(m.title, 300), loading: m.loading === true,
@@ -212,15 +218,43 @@ module.exports = function browserPage(o) {
     function watchWhy(m) {
         if (m.code === 'drm') return 'Видео защищено (DRM): в машине его не показать';
         if (m.code === 'live') return 'Прямые трансляции пока не показываются';
+        if (m.code === 'region') return 'Сайт ограничил доступ к видео для региона сервера';
+        if (m.code === 'login') return 'Войдите на сайт для просмотра видео';
         if (m.code === 'no_video') return 'Видео не найдено: включите его на странице и нажмите ещё раз';
         return why(m);
     }
-    // Watch: YouTube's own id plays at once; another video the server prepares, then it plays
+    // A direct YouTube link can play while the remote page is still building its player.
+    function youtube(v) {
+        if (v.watch && v.watch.yt) return v.watch.yt;
+        const match = /^https?:\/\/(?:(?:www|m|music)\.)?(?:youtu\.be\/|youtube\.com\/(?:embed\/|shorts\/|watch\?(?:[^#]*&)?v=))([\w-]{11})(?:[?&#/]|$)/i.exec(v.url);
+        return match && match[1];
+    }
+    function attempt() {
+        const v = st.view;
+        if (!scan || !o.visible() || st.start || !v || v.url !== scan.url || v.boot !== scan.boot || v.drm ||
+            (v.watch && v.watch.dur_s === -1)) { cancelWatch(); return; }
+        const yt = youtube(v);
+        if (yt) {
+            cancelWatch();
+            o.play(yt, { id: yt, title: v.title.replace(/\s*-\s*YouTube\s*$/i, '') });
+        } else if (!ask('watch')) cancelWatch();
+    }
     function watch() {
-        const v = st.view, w = v && v.watch;
-        if (!w || st.watching) return;
-        if (w.yt) { o.play(w.yt, { id: w.yt, title: v.title.replace(/\s*-\s*YouTube\s*$/i, '') }); return; }
-        ask('watch');
+        const v = st.view;
+        if (!v || !v.url || st.opening || st.watching) return;
+        scan = { url: v.url, boot: v.boot, late: !v.watch || v.loading, started: Date.now(), retries: 0 };
+        attempt();
+    }
+    function watchResult(m) {
+        if (!scan || scan.seq !== m.seq) return;
+        if (st.start || !o.visible()) { cancelWatch(); return; }
+        // A lazy iframe or script can start loading the media after the first scan.
+        if (m.error && m.code === 'no_video' && scan.late && !m.exhausted && scan.retries < 2 && Date.now() - scan.started < 10000) {
+            scan.timer = setTimeout(attempt, [1100, 2500][scan.retries++]);
+            return;
+        }
+        cancelWatch();
+        if (m.error) o.flash(watchWhy(m), 7000); else watched(m);
     }
     function watched(m) {
         const v = st.view || {};
@@ -362,22 +396,23 @@ module.exports = function browserPage(o) {
         button('br:back', G.back, v.back, () => ask('back'), x); x += bh + gap;
         button('br:fwd', G.fwd, v.fwd, () => ask('forward'), x); x += bh + gap;
         button('br:reload', v.loading ? G.stop : G.reload, !!v.url, () => ask(v.loading ? 'stop' : 'reload'), x); x += bh + gap;
-        button('br:home', G.home, true, () => { st.start = true; o.redraw(); }, x); x += bh + gap;
+        button('br:home', G.home, true, () => { cancelWatch(); st.start = true; o.redraw(); }, x); x += bh + gap;
         let rx = right - bh;
         button('br:fav', G.star(isFav(v.url)), !!v.url, toggleFav, rx); rx -= bh + gap;
         button('br:type', G.keys, !!v.url, () => typing('Текст на странице', (t) => ask('type', { text: t.slice(0, 2000), enter: true })), rx); rx -= bh + gap;
         button('br:zin', G.zoom(true), !!v.url && v.zoom < 2, () => ask('zoom', { d: 1 }), rx); rx -= bh + gap;
         button('br:zout', G.zoom(false), !!v.url && v.zoom > 1, () => ask('zoom', { d: -1 }), rx); rx -= gap;
-        // Watch: a red pill while the page has a video (grey: DRM, a live stream; "Preparing..." while asked)
+        // A lazy player may not announce a video until a manual scan.
         const w = v.watch;
-        if (w || st.watching) {
+        if ((v.url && !st.opening) || st.watching) {
             const live = !!w && w.dur_s === -1, can = !st.watching && !v.drm && !live;
-            const label = st.watching ? 'Готовлю видео…' : v.drm ? 'Защищено DRM' : live ? 'Прямой эфир' : 'Смотреть' + (w && w.dur_s > 0 ? ' ' + o.clock(w.dur_s * 1000) : '');
+            const label = st.watching ? (scan && scan.retries ? 'Ищу видео…' : 'Готовлю видео…') : v.drm ? 'Защищено DRM' : live ? 'Прямой эфир' : 'Смотреть' + (w && w.dur_s > 0 ? ' ' + o.clock(w.dur_s * 1000) : '');
             const ww = cv.textWidth(label, 24, LITB) + 78, f = can && F === 'br:watch';
             rx -= ww;
-            cv.roundRect(rx, y, ww, bh, bh / 2, f ? '#ffffff' : can ? C.red : '#3a3a3a');
-            o.tri(cv, rx + 34, y + bh / 2, 26, f ? '#0f0f0f' : '#ffffff');
-            cv.text(label, rx + 56, y + 41, 24, f ? '#0f0f0f' : '#ffffff', LITB);
+            cv.roundRect(rx, y, ww, bh, bh / 2, can ? '#ff1766' : '#3a3a3a');
+            if (f) cv.strokeRoundRect(rx, y, ww, bh, bh / 2, 3, '#ffffff');
+            o.tri(cv, rx + 34, y + bh / 2, 26, '#ffffff');
+            cv.text(label, rx + 56, y + 41, 24, '#ffffff', LITB);
             if (can) cv.target(rx, y, ww, bh, watch, 'br:watch', bh / 2);
             rx -= gap;
         }
@@ -427,10 +462,10 @@ module.exports = function browserPage(o) {
     }
 
     const page = {
-        state: st,
+        state: st, cancelWatch,
         onMsg(m) {
             if (m.ev === 'hello') {   // a new connection: what was on its way is lost
-                pending.clear(); st.busy = 0; st.polling = false; st.watching = false; st.opening = false; st.scrolls = 0; st.want = null; st.acc = 0;
+                cancelWatch(); pending.clear(); st.busy = 0; st.polling = false; st.watching = false; st.opening = false; st.scrolls = 0; st.want = null; st.acc = 0;
                 if (o.visible()) later(500);
                 return;
             }
@@ -438,17 +473,15 @@ module.exports = function browserPage(o) {
             const op = pending.get(m.seq);
             pending.delete(m.seq);
             if (op === 'state') st.polling = false; else st.busy = Math.max(0, st.busy - 1);
-            if (op === 'watch') st.watching = false;
+            if (op === 'watch') { watchResult(m); o.redraw(); return; }
             if (op === 'open') st.opening = false;
             if (op === 'scroll') { st.scrolls = Math.max(0, st.scrolls - 1); if (!st.scrolls && !st.acc) st.want = null; }
             if (m.error) {
-                if (op === 'watch') o.flash(watchWhy(m), 7000);
-                else st.error = why(m);
+                st.error = why(m);
                 if (op === 'state' || op === 'open') later(RETRY_MS);
                 o.redraw();
                 return;
             }
-            if (op === 'watch') { watched(m); o.redraw(); return; }
             take(m);
             if (op !== 'state') st.error = null;
             poll();
@@ -513,6 +546,7 @@ module.exports = function browserPage(o) {
         },
         back() {
             if (st.start) return false;
+            cancelWatch();
             if (st.view && st.view.back) ask('back'); else { st.start = true; o.redraw(); }
             return true;
         },

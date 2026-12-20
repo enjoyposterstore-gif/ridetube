@@ -85,8 +85,8 @@ const VID = 1, VPATH = process.env.MGU_YT_VIDEO || '/dev/shm/mgu-video-ridetube'
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
-const RAIL_ITEM = 84, EDGE = 40;                         // where the kit runs the screen: a rail entry's width; the tiles' right margin
-let RX = 0, FILL = false, RAIL_W = RAIL0, X0 = TILE_X;                 // inset() moves both right of the HMI's back arrow column
+// Some renderers reserve a strip of touches for iDrive. Draw one continuous rail even then.
+let edgeInset = 0, FILL = false, RAIL_W = RAIL0, X0 = TILE_X;
 let TW = 320, TH = 180, PITCH = 348;                     // tiles: 16:9 thumbs, four a row, the fifth peeking (inset())
 const PER_ROW = 4;
 let TILE_H = TH + 98;
@@ -166,6 +166,7 @@ mgu.run({
         const backKey = {};                              // page -> the tile the controller was on when it was left
         let clockSeen = false, clockFrom = 'home';   // the wrong-clock warning: shown once this app session, left from there
         function show(m) {
+            if (mode === 'browser' && m !== mode && browserP) browserP.cancelWatch();
             if (m !== 'english' && mode === 'english') { practice.end(); englishTab = 'dictionary'; }
             if (mode === 'clock' && m !== 'clock') clockSeen = true;
             if (m !== mode) { dirty = true; if (laid.mode === mode && laid.where[focusKey]) backKey[mode] = focusKey; }   // (a tile of this page)
@@ -1164,28 +1165,22 @@ mgu.run({
                 c.text('EN', x, y + 7, 21, ink, { literal: true, font: 'bold', align: 'center' })]);
             if (cv.own && model.can('browser')) rail.push(BROWSER);   // (0.7.10) the last entry: web pages and their videos
             const items = cv.own && model.active() ? rail.concat([PLAYING]) : rail;
-            // where the kit runs the screen: a compact column from the top (12; 20/11: no empty band above Search), the
-            // entries up to 100 apart; with the HMI's back column a panel from the screen's edge holds them (inset());
-            // under the HMI's tabs they start below them, as before
             const n = items.length, pitch = cv.own ? Math.min(100, (bottom - 24) / n) : Math.min(100, (bottom - 156) / (n - 1));
-            const panel = cv.own && RX > 0, left = 16 + RX, wide = panel ? RAIL_ITEM : 92, inner = panel ? '#1b1b1b' : C.bg;
+            const panel = cv.own && edgeInset > 0, left = panel ? 4 : 16, wide = panel ? RAIL_W - 12 : 92, inner = panel ? '#161616' : C.bg;
             if (panel) {
-                cv.fillRect(0, 0, RAIL_W, bottom, '#161616'); cv.fillRect(RAIL_W - 1, 0, 1, bottom, '#242424');
-                // (0.7.15) left of it the HMI's back column (a tap there is the HMI's and leaves the app): the page's
-                // black with the HMI's home and back arrow, as over the video - not an empty band of the panel
-                const col = RX + 12;   // (inset(): RX is the column + 4 - 16)
-                cv.fillRect(0, 0, col, bottom, '#000000'); cv.fillRect(col - 1, 0, 1, bottom, '#242424');
-                hmiIcons(cv);
+                cv.fillRect(0, 0, RAIL_W, bottom, inner);
+                cv.fillRect(RAIL_W - 1, 0, 1, bottom, '#242424');
             }
             items.forEach(([m, name, glyph], i) => {
-                const cx = left + wide / 2, cy = cv.own ? 12 + Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : inner, c = on ? '#ffffff' : C.dim;
+                const cx = panel ? Math.max(left + wide / 2, edgeInset + 21) : left + wide / 2, cy = cv.own ? 12 + Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#2c2c2c' : inner, c = on ? '#ffffff' : C.dim;
                 const height = Math.min(84, pitch - 6), top = cy + 4 - height / 2;
                 if (on) { cv.roundRect(left + 2, top, wide - 2, height, 16, bg); cv.roundRect(left + 2, cy - 14, 5, 28, 2.5, C.red); }
                 if (cv.own && focusKey === 'rail:' + m) cv.strokeRoundRect(left - 2, top, wide + 6, height, 16, 3, '#ffffff');
                 glyph(cv, cx, cy - 8, c, bg);
-                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, wide - 4, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
+                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 2 * (left + wide - cx) - 4, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
-                if (cv.own) cv.target(left, cy + 4 - th / 2, wide, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
+                const hit = Math.max(left, edgeInset);
+                if (cv.own) cv.target(hit, cy + 4 - th / 2, left + wide - hit, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
             });
         }
 
@@ -1474,7 +1469,7 @@ mgu.run({
                 // every tile a target (the knob enters a row at its first tile, whatever its offset), the ones in view drawn
                 for (let i = 0; i < n; i++) {
                     const r = row.items[i], x = X0 + (i - off) * PITCH, key = letter + ':' + ri + ':' + r.id;
-                    if (shown && i >= off - 1 && i <= off + PER_ROW && x + TW > RAIL_W && x < (RX ? W - EDGE : W)) (row.chan || r.act ? drawChan : row.pl ? drawPlTile : drawTile)(cv, r, x, ty, key);
+                    if (shown && i >= off - 1 && i <= off + PER_ROW && x + TW > RAIL_W && x < W) (row.chan || r.act ? drawChan : row.pl ? drawPlTile : drawTile)(cv, r, x, ty, key);
                     const run = r.act ? () => r.act() : row.chan ? () => openChannel(r) : row.pl ? () => openPlaylist(r) : () => play(r.id, r, row.all);
                     if (cv.own) { cv.target(x - 10, ty - 10, TW + 20, TILE_H + 16, run, key, 18); where[key] = { ri, i }; }
                 }
@@ -1523,23 +1518,20 @@ mgu.run({
 
         // a message in the middle of the page (RideTube's mark over it), a grey line under it
         let MID = (RAIL_W + W) / 2;
-        // "fill" draws the page from the screen's left edge, under the HMI's back arrow column (x 0..84), whose
-        // taps stay the HMI's (they close the app): the rail, the tiles and the pages start right of it
+        // Visual origin is always the screen edge. Only the reachable part receives targets.
         function inset(cv) {
             const pl = cv.place;
-            // taps start at touchX (the kit: 0 where the renderers give fill apps the back column, else HMI.left)
-            const fill = !!(pl && pl.scale && pl.ox === 0 && pl.oy === 0), tx = pl && pl.touchX !== undefined ? pl.touchX : HMI.left;
-            RX = pl && pl.scale ? Math.max(0, Math.ceil((tx - pl.ox) / pl.scale) + 4 - 16) : 0;   // (16: the rail's targets' left)
-            FILL = fill || RX > 0;
-            // the HMI keeps its back column: the rail is a panel from the screen's edge (the column inside it, so no
-            // empty band left of the rail), its entries right of the column; the tiles 24 px right of the panel
-            RAIL_W = RX ? 16 + RX + RAIL_ITEM + 10 : RAIL0; X0 = RX ? RAIL_W + 24 : TILE_X; MID = (RAIL_W + W) / 2;
-            // fill: the whole screen is the app's, so the page starts near the top and four tiles reach the right edge
-            // (W - 16; a shelf's next arrow sits over the fourth tile); otherwise four tiles and the fifth peeking.
-            // With the back column: four tiles EDGE from the right edge, the same gap between them as after the rail
-            if (fill && !RX) { TOP = 12; TW = 342; TH = 192; PITCH = 368; }
-            else if (RX) { TOP = 12; PITCH = Math.floor((W - EDGE - X0 + 24) / PER_ROW); TW = PITCH - 24; TH = Math.round(TW * 9 / 16); }
-            else { TOP = 38; TW = 320; TH = 180; PITCH = 348; }
+            FILL = !!(pl && pl.scale && pl.ox === 0 && pl.oy === 0);
+            const tx = pl && pl.touchX !== undefined ? pl.touchX : HMI.left;
+            edgeInset = cv.own && pl && pl.scale ? Math.max(0, Math.ceil((tx - pl.ox) / pl.scale)) : 0;
+            RAIL_W = edgeInset ? Math.max(RAIL0, edgeInset + 82) : RAIL0;
+            X0 = RAIL_W + TILE_X - RAIL0;
+            MID = (RAIL_W + W) / 2;
+            if (FILL || edgeInset) {
+                TOP = 12;
+                PITCH = Math.floor((W - 16 - X0 + 26) / PER_ROW);
+                TW = PITCH - 26; TH = Math.round(TW * 9 / 16);
+            } else { TOP = 38; TW = 320; TH = 180; PITCH = 348; }
             TILE_H = TH + 98;
         }
         function say(cv, msg, sub) {
@@ -1549,7 +1541,7 @@ mgu.run({
         }
         let OFF = translate('The RideTube service (jap-ridetube-d) is not running');
         let OFF2 = translate('Install the RideTube service (jap-ridetube-d) from the MGU Store');
-        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? RX === 0 : null), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
+        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? edgeInset === 0 : null), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
         // the phone bridge (bridge.js): the owner's phone, over the internet, through his server. It shows on the phone
         // what plays, the page here and the player's switches, and its actions run as taps here would
         bridgeP = require('./bridge')({ model, log, send: (o) => ctl.send(o),
@@ -1865,7 +1857,7 @@ mgu.run({
                 return;
             }
             cv.xf(s, 0, 0);
-            const LX = HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
+            const LX = (cv.place && cv.place.touchX === 0 ? 0 : HMI.left) / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
             // (0.7.13) preparing: the race under the controls, the progress in its corner (no ring); drawn every
             // frame while it shows (dirty: the loop's next frame comes at once)
@@ -2055,7 +2047,6 @@ mgu.run({
             }
             if (pane) drawPane(cv, SW, FW - SW, SH, tg, learning ? runLearn : run, s);
             if (barT) barT();
-            if (!cv.place || cv.place.touchX !== 0) hmiIcons(cv);   // (0.7.16) the whole screen the app's: a tap there would not reach the HMI
         }
         // the side pane at x0, w wide: its title and a close button, then its lines from paneTop (Ask: YouTube's "Ask
         // Gemini" line under them); the knob turned on it or a finger moving it scrolls it, a tap on an error asks again
@@ -2365,16 +2356,6 @@ mgu.run({
             paneMemo = { k: key, lines: out, anchor };
             return out;
         }
-        // the HMI's home and back arrow column: its taps stay the HMI's, but no black hole over the video;
-        // the same two icons where the HMI has them (screen px), on the scrim
-        function hmiIcons(cv) {
-            cv.xf(1, 0, 0);
-            cv.circle(44, 42, 30, '#00000099');
-            RAIL[1][2](cv, 44, 44, '#ffffff', '#1a1a1a');
-            cv.circle(52, 398, 30, '#00000099');
-            cv.polyline([[60, 384], [46, 398], [60, 412]], 5, '#ffffff');
-            cv.xf();
-        }
         // the controller (in use) on a key this frame lacks - the page changed under it (a tile played, a question page
         // came up): onto the page's own place. Never onto Send: a push there acts
         const SAFE = { logs: 'logs:cancel', clock: 'clock:ok', player: 'ov:play' };
@@ -2404,6 +2385,7 @@ mgu.run({
                 dirty = false; lastRev = model.rev; lastT = now;
                 const cv = ctx.canvas(W, H).clear(C.bg);
                 frameNo++;
+                if (raceAt && !raceWanted()) { race.finish(); raceAt = 0; }
                 inset(cv);
                 if (mode === 'player' && cv.own && cv.place && cv.place.full) drawFull(cv);
                 else {

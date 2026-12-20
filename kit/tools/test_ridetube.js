@@ -2446,7 +2446,9 @@ function raceUnit() {
     assert.strictEqual(game.state().mode, 'crash', 'a car in our lane: a crash');
     const sc = game.state().score;
     assert.ok(sc > 0 && game.best() === sc, 'the best: ' + game.best());
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { best: sc }, 'kept in its file');
+    { const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.deepStrictEqual([kept.best, kept.chapter, kept.progress], [sc, game.state().chapter, Math.floor(game.state().progress)], 'kept in its file, with the mission');
+      assert.ok(!fs.existsSync(file + '.tmp'), 'written through a temporary file'); }
     game.press(-1); run(100);
     assert.strictEqual(game.state().mode, 'crash', 'a press right after: nothing');
     run(900); game.press(-1); run(100);
@@ -2474,6 +2476,25 @@ function raceUnit() {
     assert.deepStrictEqual([game.state().mode, game.state().lane], ['run', 0], 'tap starts a run to the left');
     const again = require('../../apps/jap_ridetube/game.js')({ file, now: () => T, rand });
     assert.strictEqual(again.best(), game.best(), 'the best read back');
+    // (0.7.18) nine missions: each makes progress within two seconds of the first press (a video may load that fast);
+    // the next one after it, its place kept in the file; a file of before 0.7.18 (only the best) is read
+    const make = (saved) => { fs.writeFileSync(file, JSON.stringify(saved)); return require('../../apps/jap_ridetube/game.js')({ file, now: () => T, rand }); };
+    const go = (g, ms) => { for (let t = 0; t < ms; t += 16) { T += 16; g.draw(new Recorder(1600, 600), 1600, 600, { left: 70, pct: 40, text: 'x' }); } };
+    const places = [];
+    for (let k = 0; k < 9; k++) {
+        const g = make({ best: 5, chapter: k, progress: 0 });
+        go(g, 100); places.push(g.state().loc);
+        assert.deepStrictEqual([g.state().mode, g.state().chapter, g.state().progress], ['ready', k, 0], 'mission ' + k + ': waits for a press');
+        g.press(1); go(g, 2000);
+        assert.ok(g.state().chapter > k || g.state().progress > 0, 'mission ' + k + ': progress in two seconds: ' + JSON.stringify(g.state()));
+    }
+    assert.deepStrictEqual([places[0], new Set(places).size], ['port', 9], 'nine places, the port first: ' + places);
+    { const g = make({ best: 777 });
+      go(g, 100); assert.deepStrictEqual([g.best(), g.state().chapter], [777, 0], 'a file with only the best');
+      g.press(1); for (let k = 0; k < 40 && !g.state().chapter; k++) { if (g.state().mode === 'crash') { go(g, 1000); g.press(1); } go(g, 500); }
+      assert.strictEqual(g.state().chapter, 1, 'the first mission done: the next');
+      g.finish(); assert.strictEqual(g.state(), null, 'the video ready: the game closed');
+      assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).chapter, 1, 'the mission kept'); }
     fs.rmSync(dir, { recursive: true, force: true });
 }
 async function raceFrames(x) {
@@ -2515,13 +2536,13 @@ async function raceFrames(x) {
     // the video ready: the player as before
     d.send({ ev: 'state', state: 'playing', id: 'RACEVIDEO01', title: 'Race test' }); d.send({ ev: 'time', elapsed: 1000, total: 60000 });
     await shows(() => !has('км/ч') && !has(ASK) && !has('Видео загружается · 30 %'), 'ready: no race');
-    // (0.7.16) the HMI's home and back arrow over the video: only while its back column is the HMI's
+    // (0.7.18) no copies of the HMI's home and back arrow over the video, whoever has its back column
     { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, op = P.polyline, pl = disp.place, tx = pl.touchX;
       let arrows = 0, at = 2000;
       P.polyline = function (pts) { if (pts.length === 3 && pts[1][0] === 46 && pts[1][1] === 398) arrows++; return op.apply(this, arguments); };
       const frame = async (x0) => { pl.touchX = x0; d.send({ ev: 'time', elapsed: at += 1000, total: 60000 }); await sleep(50); arrows = 0; texts.length = 0;
         for (let k = 0; k < 20 && !texts.length; k++) { await sleep(50); await hu.loopFn(); } assert.ok(texts.length, 'the player drawn anew'); return arrows; };
-      try { assert.ok(await frame(84) > 0, 'the column is the HMI\'s: its arrow'); assert.strictEqual(await frame(0), 0, 'the whole screen the app\'s: no arrow'); }
+      try { assert.strictEqual(await frame(84), 0, 'the column is the HMI\'s: no arrow drawn'); assert.strictEqual(await frame(0), 0, 'the whole screen the app\'s: no arrow'); }
       finally { P.polyline = op; pl.touchX = tx; } }
     // preparing again, Close: closed (a tap on a control is the control's)
     d.send({ ev: 'state', state: 'preparing', pct: 5, id: 'RACEVIDEO02', title: 'Race two' });
@@ -2644,12 +2665,29 @@ async function browserFrames(x) {
     assert.ok(texts.indexOf('Видео не найдено: включите его на странице и нажмите ещё раз') >= 0, 'no video: why: ' + texts.join('|'));
     answer(last('state'), page({ v: 8, sy: 400 }));   // the long-poll (since 5) answered: the next one since 8
     await until(() => (last('state') || {}).wait && last('state').since === 8, 2000, 'polling on');
-    answer(last('state'), page({ v: 9, drm: true }));
+    // (0.7.18) a page whose player has not shown up yet: Watch is there; no video: asked again by itself, until the
+    // server says it has looked everywhere (exhausted)
+    answer(last('state'), page({ v: 9, watch: null }));
+    await sleep(50); await drawn();
+    assert.ok(texts.indexOf('Смотреть') >= 0 && tgt('br:watch'), 'no video announced: Watch all the same: ' + texts.join('|'));
+    tgt('br:watch').run();
+    await until(() => count('watch') === 3, 2000, 'the page scanned');
+    answer(last('watch'), { error: 'no video', code: 'no_video' });
+    await sleep(50); await drawn();
+    assert.ok(texts.indexOf('Ищу видео…') >= 0 && !tgt('br:watch'), 'still looking: ' + texts.join('|'));
+    await until(() => count('watch') === 4, 3000, 'scanned again by itself');
+    answer(last('watch'), { error: 'no video', code: 'no_video', exhausted: true });
+    await sleep(50); await drawn();
+    assert.ok(tgt('br:watch') && texts.indexOf('Видео не найдено: включите его на странице и нажмите ещё раз') >= 0, 'looked everywhere: why: ' + texts.join('|'));
+    await sleep(2700);
+    assert.strictEqual(count('watch'), 4, 'exhausted: not asked again');
+    await until(() => (last('state') || {}).since === 9, 2000, 'polling on');
+    answer(last('state'), page({ v: 10, drm: true }));
     await sleep(50); await drawn();
     assert.ok(texts.indexOf('Защищено DRM') >= 0 && !tgt('br:watch'), 'DRM: no Watch: ' + texts.join('|'));
     // a YouTube page: plays at once, nothing asked of the server
-    await until(() => (last('state') || {}).since === 9, 2000, 'polling on');
-    answer(last('state'), page({ v: 10, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Song - YouTube', watch: { yt: 'dQw4w9WgXcQ', dur_s: null } }));
+    await until(() => (last('state') || {}).since === 10, 2000, 'polling on');
+    answer(last('state'), page({ v: 11, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Song - YouTube', watch: { yt: 'dQw4w9WgXcQ', dur_s: null } }));
     await sleep(50); await drawn();
     const nW = count('watch');
     tgt('br:watch').run();
@@ -2672,10 +2710,11 @@ async function browserFrames(x) {
     tgt(/^br:del:\d+$/).run(); await drawn();
     assert.ok(!tgt(/^br:fav:\d+$/) && JSON.parse(fs.readFileSync(favFile, 'utf8')).fav.length === 0, 'X pressed twice: removed');
     // typing: parked, the field opens what was typed; driving, no keyboard
+    speed(0);   // (a reading is good for 5 s: parked.js)
     typed = 'котики';
     tgt('br:field').run();
     await until(() => (last('open') || {}).url === 'котики', 2000, 'typed: opened (searched)');
-    answer(last('open'), page({ v: 11, url: 'https://www.startpage.com/do/search?query=x', title: 'котики', watch: null }));
+    answer(last('open'), page({ v: 12, url: 'https://www.startpage.com/do/search?query=x', title: 'котики', watch: null }));
     await sleep(50);
     speed(50 * 64);
     await drawn();
@@ -2689,7 +2728,7 @@ async function browserFrames(x) {
     await until(() => d.cmds('voice_listen').length, 2000, 'voice asked');
     d.send({ ev: 'voice', stage: 'done', text: 'рутуб' });
     await until(() => (last('open') || {}).url === 'рутуб', 2000, 'the words opened in the Browser');
-    answer(last('open'), page({ v: 12, back: true }));
+    answer(last('open'), page({ v: 13, back: true }));
     await sleep(50); await drawn();
     // the controller pushed left at the edge: the page's back
     const nBack = count('back');
@@ -2789,8 +2828,8 @@ async function wp12Frames(x) {
     await sleep(80); await settle();
     snap(hu, 'home');
     if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-full');
-    // (0.7.15) the HMI's back column left of the rail: its home and back arrow drawn there (no empty band), the rail's
-    // entries right of it; with the whole screen the app's (Full-width touch) neither
+    // (0.7.18) one rail from the screen's edge, without copies of the HMI's home and back arrow; while the HMI keeps its
+    // back column, the entries' targets are right of it; with the whole screen the app's they are at the edge
     { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, op = P.polyline, pl = disp.place, tx = pl.touchX;
       let arrows = 0;
       P.polyline = function (pts) { if (pts.length === 3 && pts[1][0] === 46 && pts[1][1] === 398) arrows++; return op.apply(this, arguments); };
@@ -2800,10 +2839,10 @@ async function wp12Frames(x) {
         arrows = 0; hu.handlers.BTN_HOME(); await settle(); };
       try {
         pl.touchX = 84; await frame();
-        assert.ok(arrows > 0, 'the back column kept by the HMI: its arrow drawn');
+        assert.strictEqual(arrows, 0, 'the back column kept by the HMI: no copy of its arrow');
         assert.ok(rail().length && rail().every((t) => t.x * pl.scale >= 84), 'the rail right of the column: ' + rail().map((t) => t.x));
         pl.touchX = 0; await frame();
-        assert.strictEqual(arrows, 0, 'Full-width touch: no column, no arrow');
+        assert.strictEqual(arrows, 0, 'the whole screen the app\'s: no arrow');
         assert.ok(rail().every((t) => t.x * pl.scale < 84), 'the rail at the edge: ' + rail().map((t) => t.x));
         if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-fullwidth');
       } finally { P.polyline = op; pl.touchX = tx; }
