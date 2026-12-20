@@ -1,5 +1,9 @@
 # Changelog
 
+## App 0.7.22 (fork)
+
+- History has two tabs: History, and the owner's favourite channels by category. Each channel is a shelf of its five newest videos (no Shorts) with a tile that opens the channel. The list is kept on the owner's server and edited on the phone page; it reaches the car through the browser's relay, so the service stays 0.6.2.
+
 ## App 0.7.21 (fork)
 
 - A play that fails because the car has no internet shows the Wi-Fi panel (networks, Try again) instead of the raw error; once the car is online the video starts by itself.

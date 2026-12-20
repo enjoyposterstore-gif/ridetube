@@ -246,6 +246,7 @@ mgu.run({
         let remote = null;   // the phone remote page (cap remote; below, with the other pages)
         let bridgeP = null;  // the phone bridge over the owner's server (cap bridge, service 0.5.18; bridge.js, below)
         let wifiP = null;    // (0.7.20) the car's Wi-Fi: the pill on Home and its panel (cap wifi for requests; wifi.js, below)
+        let favP = null;     // (0.7.22) History's second tab: the owner's favourite channels, from his server (favs.js, below)
         let browserP = null; // (0.7.10) the Browser page: web pages from a Chrome on the owner's server (cap browser; browser.js, below)
         let audioOnly = false;   // Audio only (the player's control, the phone): no picture asked, the sound plays on
         ctl.on('up', () => { model.setConnected(true); changed(); });
@@ -265,6 +266,7 @@ mgu.run({
             if (bridgeP) bridgeP.onMsg(m);
             if (browserP) browserP.onMsg(m);
             if (wifiP) wifiP.onMsg(m);
+            if (favP) favP.onMsg(m);
             if (m.ev === 'voice') voiceEv(m);
             if (m.ev === 'feed') feedsSave(m);
             if (m.ev === 'error') log.warn('jap-ridetube-d: ' + m.msg);
@@ -1436,6 +1438,39 @@ mgu.run({
                 .filter((s, i) => i === 0 || s.items.length));   // (a Shorts shelf, Shorts not shown: gone)
         }
 
+        // (0.7.22) History: two tabs. The account's History as it was, and the owner's favourite channels by category
+        // (favs.js: kept on his server), each channel a shelf of its newest videos with a tile that opens the channel
+        let histTab = 'hist', favCat = 0;
+        const FAV_WHY = { old: 'Нужна служба YouTube 0.6.0 или новее', service: 'Служба YouTube не отвечает', net: 'Проверьте интернет машины', no_bridge: 'Служба YouTube не может выйти на сервер' };
+        function drawHist(cv) {
+            const tab = (key, label, x, y, h, size, act, selected) => {
+                const w = Math.round(cv.textWidth(label, size, LITB)) + 44;
+                cv.roundRect(x, y, w, h, 12, selected ? '#493344' : C.ph);
+                if (focusKey === key) cv.strokeRoundRect(x, y, w, h, 12, 3, '#ffffff');
+                cv.text(label, x + w / 2, y + Math.round(h / 2 + size * 0.36), size, '#ffffff', { literal: true, font: 'bold', align: 'center' });
+                if (cv.own) cv.target(x, y, w, h, act, key, 12);
+                return w + 12;
+            };
+            const go = (fn) => () => { fn(); const v = vs('hist'); v.sy = 0; v.off = {}; dirty = true; };
+            const fav = histTab === 'fav', fs = favP.state, cats = fav && fs.cats ? fs.cats : [];
+            let x = X0;
+            x += tab('hist:tab:hist', 'История', x, TOP, 50, 23, go(() => { histTab = 'hist'; }), !fav);
+            tab('hist:tab:fav', 'Избранные каналы', x, TOP, 50, 23, go(() => { histTab = 'fav'; favP.load(histTab === 'fav'); }), fav);
+            if (!fav) { pageTop = TOP + 60; try { drawFeed(cv, 'hist'); } finally { pageTop = null; } return; }
+            favP.load(false);
+            if (!cats.length) {
+                const why = fs.error ? FAV_WHY[fs.error] || String(fs.error) : '';
+                cv.text(fs.cats ? 'В избранном пока нет каналов' : fs.error ? 'Избранные каналы не загрузились' : 'Загружаю избранные каналы…', MID, 300, 32, '#ffffff', { literal: true, align: 'center' });
+                cv.text(fit(cv, fs.cats ? 'Добавьте их на странице телефона, раздел «Избранное»' : why, 22, 1200, LIT), MID, 346, 22, C.dim, { literal: true, align: 'center' });
+                return;
+            }
+            if (favCat >= cats.length) favCat = 0;
+            x = X0;
+            cats.forEach((c, i) => { x += tab('hist:cat:' + i, c.title, x, TOP + 60, 44, 20, go(() => { favCat = i; }), i === favCat); });
+            drawPage(cv, cats[favCat].chans.map((ch) => ({ title: ch.title, sub: ch.items.length ? '' : 'новых видео нет',
+                items: ch.items.concat([{ id: '::ch' + ch.id, title: 'Открыть канал', sub: ch.title, act: () => openChannel({ id: ch.id, title: ch.title }), glyph: ALL }]) })), TOP + 114);
+        }
+
         // a shelf's arrow for touch: shifts it by four tiles. Its target goes before the tiles' (a tap on it is not
         // the tile under it), the drawing after them (returned: drawn by the caller once the tiles are)
         function chevron(cv, cx, cy, dir, run, key) {
@@ -1470,7 +1505,8 @@ mgu.run({
             });
             return { rows, h: y };
         }
-        function drawPage(cv, sections, top = TOP) {
+        let pageTop = null;        // (History's tabs take a strip above its page)
+        function drawPage(cv, sections, top = pageTop === null ? TOP : pageTop) {
             const st = vs(mode), bottom = H + (cv.own ? cv.extra : 0), viewH = bottom - top, L = layout(sections);
             st.max = Math.max(0, L.h - viewH);
             st.sy = Math.max(0, Math.min(st.max, st.sy));
@@ -1627,6 +1663,7 @@ mgu.run({
             voice: () => { voiceFor = 'browser'; voiceStart(); }, play: (id, it) => play(id, it),
             visible: () => mode === 'browser' && ui.isVisible('VIEW') });
         PAGES.browser = browserP.draw;
+        favP = require('./favs')({ model, send: (o) => ctl.send(o), redraw: () => { dirty = true; kick(); } });
         wifiP = require('./wifi')({ model, send: (o) => ctl.send(o), redraw: () => { dirty = true; kick(); }, flash, fit, C, W, H, focus: () => focusKey,
             get X0() { return X0; }, get TOP() { return TOP; }, moving: () => parked.moving(), place: () => ctx.display && ctx.display.place });
         setInterval(() => { try { if (ui.isVisible('VIEW')) wifiP.tick(); } catch (e) { log.error('wifi', e); } }, 500);
@@ -2431,7 +2468,7 @@ mgu.run({
                     if (wf && wf.on) wf.draw(cv);
                     else if (netErr) drawNoNet(cv);
                     else if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'results') drawResults(cv);
-                    else if (mode === 'pl') drawPlaylists(cv); else if (mode === 'list') drawPlaylist(cv); else if (mode === 'logs') drawLogs(cv); else if (mode === 'clock') drawClock(cv); else if (mode === 'news') drawNews(cv); else if (PAGES[mode]) PAGES[mode](cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
+                    else if (mode === 'pl') drawPlaylists(cv); else if (mode === 'list') drawPlaylist(cv); else if (mode === 'logs') drawLogs(cv); else if (mode === 'clock') drawClock(cv); else if (mode === 'news') drawNews(cv); else if (PAGES[mode]) PAGES[mode](cv); else if (mode === 'hist') drawHist(cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
                     // the car's internet, top right: on Home always, on the other pages while there is none
                     if (wf && !wf.on && (mode === 'home' || (isFeed(mode) || mode === 'results' || mode === 'pl') && wf.says() && !wf.says().online)) wf.pill(cv, W - 22, TOP + 2);
                     if (browsing() && note && now < note.until) {

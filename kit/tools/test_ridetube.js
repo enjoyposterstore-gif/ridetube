@@ -2992,6 +2992,71 @@ async function wp12Frames(x) {
         if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'home-fullwidth');
       } finally { P.polyline = op; pl.touchX = tx; }
       await frame(); }
+    // (0.7.22) History's two tabs: the account's History, and the owner's favourite channels by category, asked from his
+    // server through the browser's relay (favs.js)
+    { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, ot = P.text, seen = [];
+      P.text = function (t) { seen.push(String(t)); return ot.apply(this, arguments); };
+      const tg = (k) => disp.pageTargets.find((t) => (k instanceof RegExp ? k.test(t.key) : t.key === k));
+      const redraw = async () => { speed(0); await sleep(40); seen.length = 0; await hu.loopFn(); if (!seen.length) { await sleep(300); await hu.loopFn(); } };
+      const says = (re) => seen.some((t) => re.test(t));
+      const CAPS = ['health', 'related', 'hist', 'remote', 'loop'];
+      const A = 'UC' + 'a'.repeat(22), B = 'UC' + 'b'.repeat(22), Cc = 'UC' + 'c'.repeat(22);
+      try {
+        d.send({ ev: 'hello', service: '0.6.2', caps: CAPS.concat(['browser']) });
+        await sleep(80);
+        tg('rail:hist').run(); await settle(); await redraw();
+        assert.ok(tg('hist:tab:hist') && tg('hist:tab:fav') && says(/^История$/) && says(/^Избранные каналы$/), 'History: its two tabs: ' + seen.join('|'));
+        assert.ok(!tg('hist:cat:0'), 'the History tab: no categories');
+        const n0 = d.cmds('browse').length;
+        tg('hist:tab:fav').run();
+        await until(() => d.cmds('browse').length > n0, 3000, 'the favourites asked');
+        const q = d.cmds('browse').slice(-1)[0];
+        assert.ok(q.op === 'open' && q.url === 'mgu:fav:list' && q.seq >= 900000000, 'through the browser\'s relay: ' + JSON.stringify(q));
+        await redraw();
+        assert.ok(says(/^Загружаю избранные каналы…$/), 'meanwhile: ' + seen.join('|'));
+        const vids = (p, n) => Array.from({ length: n }, (x, i) => ({ id: p + String(i).padStart(11 - p.length, '0'), title: p + ' video ' + i, ago: i ? i + ' дн. назад' : 'вчера' }));
+        d.send({ ev: 'browser', seq: q.seq + 1, op: 'open', favs: { rev: 1, cats: [{ title: 'Не тот ответ', chans: [] }] } });
+        d.send({ ev: 'browser', seq: q.seq, op: 'open', favs: { rev: 1, cats: [
+            { title: 'АИ технологии', chans: [{ id: A, title: 'Chan One', items: vids('fa', 5) }, { id: B, title: 'Chan Two', items: [] }, { id: 'bad', title: 'x', items: [] }] },
+            { title: 'Автомобильные', chans: [{ id: Cc, title: 'Cars One', items: vids('fc', 2).concat([{ id: 'not a video', title: 'x' }]) }] }] } });
+        await sleep(80); await redraw();
+        assert.ok(tg('hist:cat:0') && tg('hist:cat:1') && !tg('hist:cat:2') && says(/^АИ технологии$/) && says(/^Автомобильные$/), 'the categories: ' + seen.join('|'));
+        const row = (ri) => disp.pageTargets.filter((t) => new RegExp('^h:' + ri + ':').test(t.key)).map((t) => t.key.split(':').slice(2).join(':')).filter((k) => k !== '<' && k !== '>');     // (not a shelf's arrows)
+        assert.deepStrictEqual(row(0), ['fa000000000', 'fa000000001', 'fa000000002', 'fa000000003', 'fa000000004', '::ch' + A], 'a channel: its five newest and "open the channel"');
+        assert.deepStrictEqual(row(1), ['::ch' + B], 'a channel with no videos: its tile only');
+        assert.ok(!tg(/^h:2:/) && says(/Chan One/) && says(/Chan Two/) && says(/^Открыть канал$/), 'two channels (the bad id left out): ' + seen.join('|'));
+        if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'fav-page');
+        tg('hist:cat:1').run(); await redraw();
+        assert.deepStrictEqual(row(0), ['fc000000000', 'fc000000001', '::ch' + Cc], 'the other category (what is not a video left out)');
+        const nb = d.cmds('browse').length;
+        await redraw();
+        assert.strictEqual(d.cmds('browse').length, nb, 'a fresh list is not asked for again');
+        tg('h:0:::ch' + Cc).run();
+        await until(() => d.cmds('channel').some((c) => c.id === Cc), 3000, 'the channel opened');
+        tg('rail:hist').run(); await settle(); await redraw();
+        assert.ok(tg('hist:cat:1') && row(0)[0] === 'fc000000000', 'back on History: the tab and category as left');
+        tg('hist:tab:hist').run(); await redraw();
+        assert.ok(!tg('hist:cat:0') && !tg(/^h:\d+:fc/), 'the History tab again');
+        // the server did not answer: said, with why
+        tg('hist:tab:fav').run();
+        await until(() => d.cmds('browse').length > nb, 3000, 'asked again by the tab');
+        d.send({ ev: 'browser', seq: d.cmds('browse').slice(-1)[0].seq, op: 'open', error: 'timeout', net: true });
+        await sleep(80); await redraw();
+        assert.ok(tg('hist:cat:0'), 'a failed refresh keeps the list known');
+        // a service without the browser: nothing asked, said so
+        d.send({ ev: 'hello', service: '0.5.18', caps: CAPS });
+        await sleep(80);
+        const no = d.cmds('browse').length;
+        tg('hist:tab:fav').run(); await sleep(80); await redraw();
+        assert.strictEqual(d.cmds('browse').length, no, 'an old service: not asked');
+        tg('hist:tab:hist').run(); await redraw();
+        hu.handlers.BTN_HOME(); await settle();
+        console.log('ok   History: two tabs; favourite channels by category from the owner\'s server, five newest each');
+      } finally {
+        P.text = ot; d.send({ ev: 'hello', service: '0.6.2', caps: CAPS }); await sleep(60);
+        for (let i = d.got.length - 1; i >= 0; i--) if (d.got[i].cmd === 'browse' && d.got[i].url === 'mgu:fav:list') d.got.splice(i, 1);     // (the browser's tests count their own)
+      }
+    }
     // (0.7.20) the car's Wi-Fi: a pill at the top of Home (the uplink's state from the service, cap wifi 0.6.2), its panel
     // like the MGU Store's (join a saved network, a new one with its password on our keyboard, forget, on/off, scan)
     { const P = require(path.join(hu.kitDir, 'record')).Recorder.prototype, ot = P.text, seen = [];
