@@ -1,5 +1,12 @@
 # Changelog
 
+## App 0.7.21 (fork)
+
+- A play that fails because the car has no internet shows the Wi-Fi panel (networks, Try again) instead of the raw error; once the car is online the video starts by itself.
+- Start-up: a plain background while the renderer connects, instead of the frame drawn inside the HMI's own window.
+- The picture for the instrument cluster goes on with YouTube off the centre screen, while Maps on cluster G20 asks for it (a fresh `/run/waze-on-cluster/video-gate`); needs the cluster service 0.21.0 or newer. Without that file nothing changes.
+- The browser's proxy list shows each proxy's country (the owner's server now tries Ukrainian proxies first, then Russian, then the countries nearby).
+
 ## Service 0.6.1
 
 - The internet for Fuel Log (ep_flapclean), the owner's fuel and trips app: OAP apps on the MGU have no internet of their own, so Fuel Log sends its sync with the CRM's trips page through this service. `relay.js` listens on `/run/jap-ridetube-d/fuellog.sock`, owned by Fuel Log's uid alone (MainApp's registry, checked as for `ctl.sock`; root only while it is not known, never RideTube's uid). JSON lines `{id, body}` -> `{id, status, body}` or `{id, error}`; only POST, only to `https://crmka.ecom-course.online/tools/car-parts/trips/api.php`, one request at a time, at most 2 MiB a line. The request goes out through the bridge child (the fetch uid, the Store's proxy).

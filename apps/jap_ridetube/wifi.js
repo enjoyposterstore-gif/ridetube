@@ -13,6 +13,8 @@
  *   wifi.pill(cv)                 the pill, top right of the page
  *   wifi.on / wifi.show() / wifi.hide()
  *   wifi.draw(cv)                 the panel, in the page's place
+ *   wifi.draw(cv, {left, head, buttons: [{key, label, main, run}], close})   the same as a screen of its own (the
+ *                                 player with no internet): a line on top, its own buttons first, what Close does
  *   wifi.touch(phase, sx, sy)     ctx.onTouch: the password's keyboard
  *   wifi.back()                   true: it closed the keyboard or the panel
  */
@@ -121,6 +123,8 @@ module.exports = function wifi(o) {
         state: st, says: () => says(st.v),
         get on() { return st.on; },
         show() { st.on = true; st.msg = null; st.forget = null; if (can()) request('scan'); o.redraw(); },
+        scan() { return can() && request('scan'); },
+        get typing() { return kb.on; },
         hide() { kb.hide(); st.pass = null; st.on = false; o.redraw(); },
         onMsg(m) {
             if (m.ev === 'hello') { st.asked = false; st.ask = null; st.readAt = 0; if (!can()) take(null); return; }
@@ -159,11 +163,12 @@ module.exports = function wifi(o) {
             cv.target(x, y, w, h, () => api.show(), 'wf:pill', h / 2);
             return w;
         },
-        draw(cv) {
-            const X0 = o.X0, TOP = o.TOP, bottom = o.H + (cv.own ? cv.extra : 0), a = { x: X0, y: TOP, w: o.W - X0 - 18, h: bottom - TOP - 8 };
+        draw(cv, opt) {
+            const X0 = opt && opt.left !== undefined ? opt.left : o.X0, TOP = o.TOP, bottom = o.H + (cv.own ? cv.extra : 0), a = { x: X0, y: TOP, w: o.W - X0 - 18, h: bottom - TOP - 8 };
             const v = st.v || { up: false }, w = v.wifi, F = o.focus(), s = says(v) || { text: 'Wi-Fi', ink: C.text }, x = a.x + 24, wd = a.w - 48, act = can();
             cv.roundRect(a.x, a.y, a.w, a.h, 14, '#161616f6');
             let y = a.y + 40;
+            if (opt && opt.head) { cv.text(o.fit(cv, opt.head, 29, wd - 90, LITB), x, y, 29, '#ffffff', LITB); y += 38; }
             cv.text(o.fit(cv, s.text, 27, wd - 90, LITB), x, y, 27, s.ink, LITB);
             y += 30;
             const busy = st.ask && st.ask.op !== 'status';
@@ -171,6 +176,7 @@ module.exports = function wifi(o) {
             if (!how && busy) how = st.ask.op === 'scan' ? 'Ищу сети…' : 'Отправляю…';
             if (!how && w && w.error) { how = reason(w.error); ink = RED; }
             if (!how && v.error && v.state !== 'online') { how = v.error; ink = AMBER; }
+            if (!how && !st.v) how = 'Проверьте раздачу с телефона и Wi-Fi машины';
             if (!how && !v.up) how = 'Интернет машины (Internet uplink) не запущен: установите или включите его в MGU Store';
             if (!how && w && w.link === 'online') how = 'Адрес ' + (w.ip || '-') + band(w.freq) + (w.bars ? ' · сигнал ' + SIGNAL[w.bars] : '') + (w.fiveOnly ? ' · сеть только 5 ГГц: звук CarPlay может прерываться' : '');
             if (!how && w && w.paused) how = 'Беспроводной ' + (w.paused === 'android-auto' ? 'Android Auto' : 'CarPlay') + ' занимает радио: сеть ищется редко. Нажмите «Искать»';
@@ -178,11 +184,12 @@ module.exports = function wifi(o) {
             if (!how && w && w.enabled) how = 'iPhone: откройте Настройки > Режим модема и не закрывайте, пока машина подключается';
             if (!how && w) how = 'Wi-Fi для интернета выключен: нажмите «Включить Wi-Fi»';
             if (how) cv.text(o.fit(cv, how, 20, wd - 90, LIT), x, y, 20, ink, LIT);
+            if (opt && opt.note) { y += 28; cv.text(o.fit(cv, opt.note, 20, wd - 90, LIT), x, y, 20, AMBER, LIT); }
             const close = F === 'wf:close', cx = a.x + a.w - 44, cy = a.y + 42;
             cv.circle(cx, cy, 28, close ? '#ffffff' : '#333333');
             cv.polyline([[cx - 10, cy - 10], [cx + 10, cy + 10]], 4, close ? '#0f0f0f' : C.text);
             cv.polyline([[cx + 10, cy - 10], [cx - 10, cy + 10]], 4, close ? '#0f0f0f' : C.text);
-            cv.target(cx - 32, cy - 32, 64, 64, () => api.hide(), 'wf:close', 32);
+            cv.target(cx - 32, cy - 32, 64, 64, () => { if (opt && opt.close) { kb.hide(); st.pass = null; opt.close(); } else api.hide(); }, 'wf:close', 32);
             y += 20;
             if (st.pass && kb.on) {
                 cv.text(o.fit(cv, 'Пароль сети «' + st.pass.ssid + '»', 24, wd, LITB), x, y + 26, 24, C.text, LITB);
@@ -199,11 +206,12 @@ module.exports = function wifi(o) {
                 cv.target(bx, y, bw, 54, run, key, 27);
                 bx += bw + 12;
             };
+            if (opt && opt.buttons) opt.buttons.forEach((b) => button(b.key, b.label, b.main, b.run));
             if (!act) {
-                cv.text(o.fit(cv, 'Подключать сети отсюда можно со службой YouTube 0.6.2: обновите её в MGU Store. Пока: Store > Settings > Wi-Fi', 20, wd, LIT), x, y + 34, 20, AMBER, LIT);
+                cv.text(o.fit(cv, 'Подключать сети отсюда можно со службой YouTube 0.6.2: обновите её в MGU Store. Пока: Store > Settings > Wi-Fi', 20, wd - (bx - x), LIT), bx, y + 34, 20, AMBER, LIT);
             } else if (w) {
                 if (w.enabled) {
-                    button('wf:scan', 'Искать', !says(v).online, () => request('scan'));
+                    button('wf:scan', 'Искать', !says(v).online && !(opt && opt.buttons), () => request('scan'));
                     if (w.allow5ghz !== null) button('wf:5g', w.allow5ghz ? '5 ГГц: можно' : '5 ГГц: нельзя', false, () => request('5ghz', { on: !w.allow5ghz }, w.allow5ghz ? 'Только 2,4 ГГц, где сеть там есть' : '5 ГГц разрешён: может мешать CarPlay'));
                     if (v.auto !== null && v.auto !== undefined) button('wf:auto', v.auto ? 'Сам ищет сеть: да' : 'Сам ищет сеть: нет', false, () => request('auto', { on: !v.auto }));
                     button('wf:off', 'Выключить Wi-Fi', false, () => request('enable', { on: false }, 'Wi-Fi для интернета выключен'));
@@ -234,7 +242,7 @@ module.exports = function wifi(o) {
         },
         touch(phase, sx, sy) {
             const pl = o.place();
-            return !!(st.on && kb.on && pl && pl.scale && kb.touch(phase, (sx - pl.ox) / pl.scale, (sy - pl.oy) / pl.scale));
+            return !!(kb.on && pl && pl.scale && kb.touch(phase, (sx - pl.ox) / pl.scale, (sy - pl.oy) / pl.scale));
         },
         back() {
             if (kb.on) { closeKeys(); return true; }

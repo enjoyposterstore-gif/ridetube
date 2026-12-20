@@ -167,7 +167,7 @@ module.exports = function browserPage(o) {
         if (!p || typeof p !== 'object') return null;
         return { state: ['try', 'on', 'none'].indexOf(p.state) >= 0 ? p.state : 'off', id: PX_ID.test(p.id) ? p.id : null, n: num(p.n), of: num(p.of), host: str(p.host, 100),
             searching: p.searching === true, checked: num(p.checked), total: num(p.total), up: num(p.up),
-            list: (Array.isArray(p.list) ? p.list : []).filter((x) => x && PX_ID.test(x.id)).slice(0, 40).map((x) => ({ id: x.id, ms: num(x.ms), site: typeof x.site === 'boolean' ? x.site : null })) };
+            list: (Array.isArray(p.list) ? p.list : []).filter((x) => x && PX_ID.test(x.id)).slice(0, 40).map((x) => ({ id: x.id, loc: /^[A-Z]{2}$/.test(x.loc) ? x.loc : '', ms: num(x.ms), site: typeof x.site === 'boolean' ? x.site : null })) };
     }
     const proxyOn = () => !!(st.view && st.view.proxy && st.view.proxy.state === 'on');
     const proxyTries = () => !!(st.view && st.view.proxy && st.view.proxy.state === 'try');
@@ -577,7 +577,7 @@ module.exports = function browserPage(o) {
         if (p.state === 'on') return 'Страница открыта через ' + (p.id ? addrOf(p.id) : 'прокси');
         if (p.state === 'none') return 'Ни один из проверенных прокси (' + p.n + ') не открыл ' + (p.host || 'сайт');
         if (p.id) return 'Открываю ' + p.host + ' через ' + addrOf(p.id) + '…';
-        return p.of || !p.searching ? 'Ищу прокси, который откроет ' + p.host + ': проверено ' + p.n + ' из ' + Math.max(p.n, p.of) : 'Ищу свежие русские прокси…';
+        return p.of || !p.searching ? 'Ищу прокси, который откроет ' + p.host + ': проверено ' + p.n + ' из ' + Math.max(p.n, p.of) : 'Ищу свежие прокси…';
     }
     // the proxies: how it goes, what to do, those that work (a tap: through that one)
     function drawPanel(cv, a) {
@@ -586,7 +586,7 @@ module.exports = function browserPage(o) {
         let y = a.y + 40;
         cv.text(o.fit(cv, proxySays(p), 27, w - 80, LITB), x, y, 27, p.state === 'on' ? '#3ddc84' : p.state === 'none' ? '#ffb3b3' : C.text, LITB);
         y += 32;
-        const how = p.searching ? 'Ищу новые русские прокси: проверено ' + p.checked + ' из ' + p.total + ', ' + proxies(p.up) : proxies(p.up) + ', список обновляется сам';
+        const how = p.searching ? 'Ищу новые прокси (Украина, Россия, соседи): проверено ' + p.checked + ' из ' + p.total + ', ' + proxies(p.up) : proxies(p.up) + ', список обновляется сам';
         cv.text(o.fit(cv, how, 20, w - 80, LIT), x, y, 20, p.searching ? C.amber : C.dim, LIT);
         y += 26;
         cv.text(o.fit(cv, 'Прокси чужие и бесплатные: не вводите через них пароли. Видео по кнопке «Смотреть» идёт без прокси.', 18, w - 80, LIT), x, y, 18, C.dim, LIT);
@@ -617,7 +617,7 @@ module.exports = function browserPage(o) {
             cv.roundRect(ix, iy, tw, th, 12, f ? '#ffffff' : cur ? '#1d4d33' : '#2a2a2a');
             cv.circle(ix + 20, iy + th / 2, 6, it.site === true ? '#3ddc84' : it.site === false ? '#d9534f' : '#777777');
             cv.text(o.fit(cv, addrOf(it.id), 21, tw - 50, LITB), ix + 38, iy + 26, 21, f ? '#0f0f0f' : C.text, LITB);
-            cv.text(o.fit(cv, kindOf(it.id) + ' · ' + (it.ms / 1000).toFixed(1).replace('.', ',') + ' с' + (it.site === true ? ' · сайт открыл' : it.site === false ? ' · сайт не открыл' : ''), 16, tw - 50, LIT), ix + 38, iy + 47, 16, f ? '#444444' : C.dim, LIT);
+            cv.text(o.fit(cv, kindOf(it.id) + (it.loc ? ' · ' + it.loc : '') + ' · ' + (it.ms / 1000).toFixed(1).replace('.', ',') + ' с' + (it.site === true ? ' · сайт открыл' : it.site === false ? ' · сайт не открыл' : ''), 16, tw - 50, LIT), ix + 38, iy + 47, 16, f ? '#444444' : C.dim, LIT);
             cv.target(ix, iy, tw, th, () => { again(); proxy('use:' + it.id); }, key, 12);
         });
     }

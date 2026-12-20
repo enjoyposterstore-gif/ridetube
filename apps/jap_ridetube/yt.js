@@ -518,7 +518,7 @@ class Model {
         this._changed();
         return true;
     }
-    /** video wanted (player on screen and the car parked): tells the daemon when that changes */
+    /** video wanted (player on screen and the car parked, or the instrument cluster asking for it): tells the daemon when that changes */
     setWantVideo(on) { this.wantVideo = !!on; this._video(); }
     _video() {
         if (!this.connected || this.videoOn === this.wantVideo) return;

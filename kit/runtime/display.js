@@ -38,6 +38,7 @@
  * while its screen shows, the app draws in the HMI's own image meanwhile (blocked).
  */
 const { Recorder, play, imageById } = require('./record');
+const WAIT_MS = 5000;                               // the renderer waited for this long before the page goes to the HMI's image
 const { Canvas } = require('./canvas');
 const { RenderClient } = require('./renderd');
 const G = require('./gauges');
@@ -599,7 +600,7 @@ class Display {
         // stays plain: the renderer's picture comes back when the popup goes.
         const L = this.last;
         if (L && !this.active() && this.ui.isVisible(this.screen.name)) {
-            const plain = this.ownable() && !this.blocked;
+            const plain = this.ownable() && !this.blocked || this._waiting();
             const cv = new Canvas(L.w, L.h);
             if (plain) cv.clear(this.theme().bg); else play(L.frame.words(), cv);
             Promise.resolve(L.softImage(L.name, cv)).catch(() => {});
@@ -730,6 +731,20 @@ class Display {
     }
 
     /** GPU path usable for this screen right now? */
+    /**
+     * (fork 0.7.21) The renderer is wanted and its socket is there, but it does not show this screen yet (the app just
+     * opened, the connection is being made again): for WAIT_MS the HMI's own image stays plain, instead of the page
+     * drawn small in the HMI's window and then jumping to the whole screen. After that (no renderer after all): the
+     * page in the HMI's image, as before.
+     */
+    _waiting() {
+        if (!this.gpu || this.blocked || this.active()) { this.waitSince = 0; return false; }
+        const now = Date.now();
+        if (!this._shown()) { this.waitSince = 0; return true; }   // (not on screen: the wait starts when it shows)
+        if (!this.waitSince) this.waitSince = now;
+        return now - this.waitSince < WAIT_MS;
+    }
+
     active(stateName) {
         return !!(this.gpu && this.gpu.ready && this.place && !this.blocked && (!stateName || stateName === this.screen.name) && this._shown());
     }
@@ -813,6 +828,13 @@ class Display {
         }
         this.app = null;
         this._keep(name, r, softImage);
+        if (this._waiting()) {
+            const bg = this.theme().bg;
+            if (this.bgShown === bg) return Promise.resolve();
+            this.bgShown = bg;
+            return softImage(name, new Canvas(r.w, r.h).clear(bg));
+        }
+        this.bgShown = null;
         // an HMI popup covers the screen the kit runs: the HMI's image stays plain (_lost) meanwhile
         if (this.ownable() && !this.blocked && this.gpu.visible === false && this.ui.isVisible(this.screen.name)) return Promise.resolve();
         const cv = new Canvas(r.w, r.h);

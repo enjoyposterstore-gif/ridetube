@@ -82,6 +82,10 @@ const { spell } = require('./speller');
 const W = 1600, H = 520;
 const BOX = { x: 12, y: 38, w: 1576, h: 432 };          // the video, in the page's visible part (y 38..520)
 const VID = 1, VPATH = process.env.MGU_YT_VIDEO || '/dev/shm/mgu-video-ridetube';     // (env: tests)
+// Maps on cluster G20 shows ytdec's frames on the instrument cluster. While it wants them (its switch on and the car in P) it
+// rewrites this file every second: a fresh one keeps the picture decoded with the player's page off the centre screen
+const CLUSTER_GATE = process.env.MGU_YT_CLUSTER_GATE || '/run/waze-on-cluster/video-gate', GATE_MS = 3000;
+function clusterWants() { try { return Math.abs(Date.now() - fs.statSync(CLUSTER_GATE).mtimeMs) <= GATE_MS; } catch (e) { return false; } }
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
@@ -647,7 +651,7 @@ mgu.run({
         if (ctx.onTouch) ctx.onTouch((phase, sx, sy) => {
             // the Browser page's picture: a tap is a click on the web page, a drag scrolls it (browser.js)
             if (mode === 'browser' && browserP && browserP.touch(phase, sx, sy)) return true;
-            if (wifiP && wifiP.on && wifiP.touch(phase, sx, sy)) return true;   // (the password's keyboard)
+            if (wifiP && wifiP.touch(phase, sx, sy)) return true;   // (the password's keyboard)
             // (0.7.13) the race: a finger on the road (not on a control) moves the car a lane, toward its side
             if (phase === 1 && raceOn() && picArea) {
                 const x = sx / picArea.s, y = sy / picArea.s;
@@ -697,6 +701,23 @@ mgu.run({
         const prepText = () => (model.retry ? message('No connection - trying again ({count})...', { count: model.retry }) : message('Preparing... {percent} %', { percent: Math.round(model.pct || 0) }));
         // a failed play: Try again (the same video, the queue kept)
         const again = () => { if (model.id) play(model.id, model.item(model.id)); };
+        // (0.7.21) a play that failed for the network: no raw error, the Wi-Fi panel as the screen (wifi.js), with Try
+        // again; once the car is online again the video is tried by itself, once
+        const NET_RE = /name resolution|Errno -[23]\b|unreachable|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|No route to host|timed out|offline|no uplink|Connection (refused|reset)/i;
+        let netSeen = null, netOff = false;   // the failed play the screen showed for; the car was offline while it showed
+        function noNet() {
+            if (!(mode === 'player' && wifiP && model.state === 'error' && model.id && model.connected)) { netSeen = null; return false; }
+            const w = wifiP.says(), local = /_$/.test(model.id);
+            return !local && (model.errorOffline || NET_RE.test(String(model.error || '')) || !!(w && !w.online));
+        }
+        function drawNoNet(cv) {
+            const w = wifiP.says(), key = model.id + '|' + model.error;
+            if (netSeen !== key) { netSeen = key; netOff = false; wifiP.scan(); }
+            if (w && !w.online) netOff = true;
+            else if (w && w.online && netOff && !wifiP.typing) { netOff = false; flash('Интернет появился: запускаю видео'); again(); return; }
+            wifiP.draw(cv, { left: 24, head: 'Видео не загрузилось: у машины нет интернета', note: offlineHint(), close: () => goBack(browse),
+                buttons: [{ key: 'wf:again', label: 'Попробовать снова', main: true, run: again }, { key: 'wf:logs', label: 'Отправить логи', run: openLogs }] });
+        }
         /* ---------- SponsorBlock: per category Skip, a Skip button (ask) or Off (Settings) ---------- */
         const SB = [['sponsor', 'sponsor'], ['selfpromo', 'self-promotion'], ['interaction', 'subscribe reminder'], ['intro', 'intro'], ['outro', 'end cards'], ['music_offtopic', 'non-music part']];
         const sbMode = (cat) => settings.get('sb_' + cat) || 'off';
@@ -1006,6 +1027,7 @@ mgu.run({
         // the controller pushed left in the player: back to the list it came from; pushed left at a channel's
         // edge (the rail): back to Subscriptions (a playlist's: to Playlists). Both put the controller back on the tile it left from
         if (ctx.onBack) ctx.onBack((edge) => {
+            if (mode === 'player' && wifiP && wifiP.typing) { wifiP.back(); return true; }   // (the password's keyboard on the no-internet screen)
             if (mode === 'player') { goBack(browse); return true; }
             if (mode === 'browser' && edge && browserP && browserP.back()) return true;   // the web page's Back, else its start page
             if (edge && wifiP && wifiP.on && wifiP.back()) return true;   // the Wi-Fi panel: its keyboard, then itself
@@ -1028,7 +1050,7 @@ mgu.run({
             const want = mode === 'player' && shown && !audioOnly;
             if (phrase && (!want || phrase.id !== model.id || paneMode !== 'learn' || !['playing', 'paused'].includes(model.state))) phraseAction('off');
             if (!shown && practice.active()) practice.end();
-            model.setWantVideo(want);
+            model.setWantVideo(want || (mode === 'player' && !audioOnly && clusterWants()));     // (for the cluster too; the rest: the centre screen only)
             // the file ytdec writes; a new one (ytdec restarted) is named to the renderer again
             let cur = null;
             if (want && (model.state === 'playing' || model.state === 'paused')) {
@@ -2401,11 +2423,13 @@ mgu.run({
                 frameNo++;
                 if (raceAt && !raceWanted()) { race.finish(); raceAt = 0; }
                 inset(cv);
-                if (mode === 'player' && cv.own && cv.place && cv.place.full) drawFull(cv);
+                const netErr = cv.own && noNet();
+                if (mode === 'player' && !netErr && cv.own && cv.place && cv.place.full) drawFull(cv);
                 else {
                     if (browsing()) drawRail(cv);
                     const wf = wifiP && cv.own && browsing() && mode !== 'browser' ? wifiP : null;
                     if (wf && wf.on) wf.draw(cv);
+                    else if (netErr) drawNoNet(cv);
                     else if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'results') drawResults(cv);
                     else if (mode === 'pl') drawPlaylists(cv); else if (mode === 'list') drawPlaylist(cv); else if (mode === 'logs') drawLogs(cv); else if (mode === 'clock') drawClock(cv); else if (mode === 'news') drawNews(cv); else if (PAGES[mode]) PAGES[mode](cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
                     // the car's internet, top right: on Home always, on the other pages while there is none

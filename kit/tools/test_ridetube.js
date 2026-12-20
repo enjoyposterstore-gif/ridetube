@@ -406,6 +406,8 @@ async function appFrames() {
     process.env.MGU_YT_SOCKET = sock;
     process.env.MGU_RENDERD_FILE = file;
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-ridetube');
+    const gate = process.env.MGU_YT_CLUSTER_GATE = path.join(dir, 'video-gate');
+    const gateAt = (dt) => { fs.writeFileSync(gate, ''); const t = (Date.now() + dt) / 1000; fs.utimesSync(gate, t, t); };
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
     const disp = hu.display;
@@ -517,6 +519,35 @@ async function appFrames() {
         await lastIs(d, { cmd: 'fill', on: true }, 'Zoom: fill the screen');
         assert.strictEqual(hu.ctx.settings.get('fill'), true);
         hu.ctx.settings.set('quality', 'auto'); hu.ctx.settings.set('fill', false);
+        await hu.loopFn();
+        // (0.7.21) the picture for the instrument cluster: decoded while Maps on cluster asks for it (a fresh video-gate file),
+        // the player's page hidden or not; nothing of it on the centre screen
+        await lastIs(d, { cmd: 'video', on: true }, 'player on screen, no gate: the picture as before');
+        const seen = hu.ui.isVisible;
+        hu.ui.isVisible = () => false;
+        await lastIs(d, { cmd: 'video', on: false }, 'hidden, no gate: no picture');
+        const drops = frame().types.length;
+        gateAt(0);
+        await lastIs(d, { cmd: 'video', on: true }, 'hidden, the gate fresh: decoded for the cluster');
+        await sleep(300);
+        assert.ok(frame().types.slice(drops).indexOf(13) < 0, 'and no VIDEO layer set on the centre screen for it');
+        gateAt(-5000);
+        await lastIs(d, { cmd: 'video', on: false }, 'the gate older than 3 s: off');
+        gateAt(2000);
+        await lastIs(d, { cmd: 'video', on: true }, 'the gate 2 s ahead (the clock jumped): on');
+        gateAt(10000);
+        await lastIs(d, { cmd: 'video', on: false }, 'the gate 10 s ahead: off');
+        hu.ui.isVisible = seen;
+        await lastIs(d, { cmd: 'video', on: true }, 'on screen again');
+        await hu.loopFn();
+        gateAt(0);
+        disp.pageTargets.find((t) => t.key === 'ov:audio').run();
+        await lastIs(d, { cmd: 'video', on: false }, 'Audio only: no picture for the cluster either');
+        await sleep(400);
+        assert.deepStrictEqual(d.cmds('video').slice(-1)[0], { cmd: 'video', on: false }, 'and it stays off');
+        disp.pageTargets.find((t) => t.key === 'ov:audio').run();
+        await lastIs(d, { cmd: 'video', on: true }, 'Audio only off');
+        fs.unlinkSync(gate);
         await hu.loopFn();
         // Audio only (0.7.7): no picture asked while on, the sound plays on; pressed again, the picture again
         disp.pageTargets.find((t) => t.key === 'ov:audio').run();
@@ -679,10 +710,14 @@ async function appFrames() {
         console.log('ok   Close: stop sent, the list again (overlay and HMI menu)');
     } else console.log('skip full-screen player (the stub has no full-screen placement)');
     // back to the list (the overlay's back, or the bar's list button where the HMI runs the screen): DROP_VIDEO
+    gateAt(0);          // (the cluster asking: only the player's page counts, not a list)
     if (own) disp.pageTargets.find((t) => t.key === 'ov:back').run(); else hu.handlers.BTN_LIST();
     await sleep(50);
     assert.ok(frame().types.indexOf(14) >= 0, 'leaving the player sends DROP_VIDEO');
     await lastIs(d, { cmd: 'video', on: false }, 'and tells the daemon video off');
+    await sleep(400);
+    assert.deepStrictEqual(d.cmds('video').slice(-1)[0], { cmd: 'video', on: false }, 'a list: no picture for the cluster');
+    fs.unlinkSync(gate);
     if (own) {
         await hu.loopFn();
         assert.ok(keys().indexOf('rail:player') >= 0, 'browsing while a video plays: Playing on the rail: ' + keys());
@@ -3076,6 +3111,35 @@ async function wp12Frames(x) {
         assert.ok(!tg('wf:close'), 'another page: the panel gone');
         hu.handlers.BTN_HOME(); await settle(); await redraw();
         assert.ok(!tg('wf:close') && tg('wf:pill'));
+        // (0.7.21) a play that fails for the network: no raw error, the Wi-Fi panel as the screen, with Try again; once the
+        // car is online the video is tried again by itself, once
+        d.send(state({}, { networks: [net('iPhone (dmitry)', 3, { saved: true })], saved: ['iPhone (dmitry)'] })); await sleep(60); await redraw();
+        const tile = tg(/^h:\d+:HOMEA0/); assert.ok(tile, keys());
+        const plays = () => d.cmds('play').length, p0 = plays(), sc0 = wifiCmds().filter((c) => c.op === 'scan').length;
+        tile.run(); await until(() => plays() === p0 + 1, 2000, 'played');
+        const pid = d.cmds('play').slice(-1)[0].id;
+        d.send({ ev: 'state', state: 'error', id: pid, title: 'HOMEA 0' });
+        d.send({ ev: 'error', msg: 'extract: ERROR: [youtube] ' + pid + ': Unable to download API page: [Errno -3] Temporary failure in name resolution (caused by X)', offline: true });
+        await sleep(80); await redraw();
+        assert.ok(says(/^Видео не загрузилось: у машины нет интернета$/) && !seen.some((t) => /Errno|extract|Error:/.test(t)), 'the Wi-Fi screen, no raw error: ' + seen.join('|'));
+        assert.ok(tg('wf:again') && tg('wf:logs') && tg('wf:n:0') && tg('wf:scan') && tg('wf:close') && !tg('ov:play'), keys());
+        await until(() => wifiCmds().filter((c) => c.op === 'scan').length === sc0 + 1, 2000, 'a scan asked as it shows');
+        d.send({ ev: 'wifi', op: 'scan', ok: true }); await sleep(60); await redraw();
+        big('wifi-novideo');
+        tg('wf:again').run(); await until(() => plays() === p0 + 2, 2000, 'Try again plays it');
+        d.send({ ev: 'state', state: 'error', id: pid, title: 'HOMEA 0' }); d.send({ ev: 'error', msg: 'fetch: offline', offline: true });
+        await sleep(80); await redraw(); await redraw();
+        assert.strictEqual(plays(), p0 + 2, 'still offline: not tried by itself');
+        d.send(state({ state: 'online', kind: 'wifi', name: 'iPhone (dmitry)' }, { link: 'online', ssid: 'iPhone (dmitry)', bars: 3, networks: [net('iPhone (dmitry)', 3, { saved: true, current: true })], saved: ['iPhone (dmitry)'] }));
+        for (let i = 0; i < 20 && plays() < p0 + 3; i++) await redraw();
+        assert.strictEqual(plays(), p0 + 3, 'online again: tried by itself');
+        // online, and it fails for something else: the usual error with Try again
+        d.send({ ev: 'state', state: 'error', id: pid, title: 'HOMEA 0' }); d.send({ ev: 'error', msg: 'fetch: this video is private' });
+        await sleep(80); await redraw();
+        assert.ok(tg('ov:play') && !tg('wf:again') && seen.some((t) => /private/.test(t)), 'another error: as before: ' + keys());
+        await redraw(); assert.strictEqual(plays(), p0 + 3, 'and no loop');
+        d.send({ ev: 'state', state: 'idle' }); await sleep(40);
+        hu.handlers.BTN_HOME(); await settle(); await redraw();
         // an older service again (a reconnect): the pill goes, nothing is asked
         d.send({ ev: 'hello', service: '0.6.1', caps: ['health', 'related', 'hist', 'remote', 'loop'] });
         await sleep(60); await draw();
