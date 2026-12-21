@@ -38,6 +38,7 @@
  * while its screen shows, the app draws in the HMI's own image meanwhile (blocked).
  */
 const { Recorder, play, imageById } = require('./record');
+const LOST_MS = 15000;                              // a renderer that was there and went (it restarts, the socket comes back): waited for this long
 const WAIT_MS = 5000;                               // the renderer waited for this long before the page goes to the HMI's image
 const { Canvas } = require('./canvas');
 const { RenderClient } = require('./renderd');
@@ -170,7 +171,7 @@ class Display {
         // mgu-render/1 for every app that draws no pixel images (Doom: "chrome": false)
         const native = this.screen.chrome !== false && process.env.MGU_RENDERD_PROTO !== 'upstream';
         const gpu = this.gpu = new RenderClient(this.spec.id, this.log, Object.assign({ native }, file ? { file } : {}));
-        gpu.on('ready', () => { if (this.gpu !== gpu) return; this._place(); this._syncVisible(); this._grab(); });
+        gpu.on('ready', () => { if (this.gpu !== gpu) return; this.wasReady = true; this._place(); this._syncVisible(); this._grab(); });
         gpu.on('tick', () => { if (this.gpu === gpu) { this.tickT = Date.now(); this.tickHandlers.forEach((fn) => fn()); } });
         gpu.on('close', () => { if (this.gpu === gpu) { clearTimeout(this.frontTimer); this.blocked = false; this._lost(); } });
         gpu.on('stats', (s) => { this.gpuStats = s; });
@@ -614,7 +615,9 @@ class Display {
     /** The HMI's own bar buttons: hidden where the kit runs the screen (its bar, tabs and page buttons
      *  take their place), so none shows around an HMI popup; shown for every other path. */
     _hmiBar() {
-        const hide = this.ownable() && !this.blocked;
+        // (0.7.24) and while the renderer is waited for (at the start, or its connection lost for a moment): the HMI's
+        // bar over a plain page was a screen of its own for a few seconds
+        const hide = this.ownable() && !this.blocked || this._waiting();
         if (this.hmiBarHidden === hide) return;
         this.hmiBarHidden = hide;
         (this.screen.buttons || []).forEach((b) => { if (this.ui.visible) this.ui.visible(b[0], !hide); });
@@ -742,7 +745,7 @@ class Display {
         const now = Date.now();
         if (!this._shown()) { this.waitSince = 0; return true; }   // (not on screen: the wait starts when it shows)
         if (!this.waitSince) this.waitSince = now;
-        return now - this.waitSince < WAIT_MS;
+        return now - this.waitSince < (this.wasReady ? LOST_MS : WAIT_MS);
     }
 
     active(stateName) {
@@ -828,6 +831,7 @@ class Display {
         }
         this.app = null;
         this._keep(name, r, softImage);
+        this._hmiBar();                                 // (the wait began or ran out: the HMI's bar goes or comes with it)
         if (this._waiting()) {
             const bg = this.theme().bg;
             if (this.bgShown === bg) return Promise.resolve();

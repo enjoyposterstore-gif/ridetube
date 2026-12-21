@@ -29,8 +29,8 @@
  *                    +10 s (held: previous / next video) (middle), the progress bar with the times (bottom). A tap or the controller shows
  *                    it; it hides 4 s later while the picture plays (a tap beside the controls hides it at once);
  *                    preparing, paused, driving or no picture: it stays, with the "Preparing... N %" ring.
- *                    While preparing: Road trip (game.js) under the controls with progress in a corner.
- *                    A tap or the steering wheel's rocker starts the run and changes lanes.
+ *                    While preparing (0.7.24): YouTube logos breaking into shards (shatter.js) under the controls, the
+ *                    progress in a corner. Nothing to steer (the game of 0.7.13 - 0.7.23 is gone).
  *                    0.7.12: a computer's video or a web page's: no Ask, Comments or Learn English (nothing of
  *                    YouTube is there for them), a web video no Download (OWN_RE, WEB_RE).
  *                    The controller pushed left goes back to the list (the HMI's BACK key closes the screen).
@@ -211,11 +211,11 @@ mgu.run({
             fs.renameSync(tmp, dictionaryPath);
             words = updated;
         }
-        // The loading game only receives input while visible in drawFull.
-        const race = require('./game')({ file: path.join(ctx.dataDir, 'race.json'), log });
-        let raceAt = 0, raceTouch = false;   // raceAt: the last frame that drew it; raceTouch: a finger that went to it
-        const raceWanted = () => mode === 'player' && model.state === 'preparing' && model.connected && !!model.id;
-        const raceOn = () => raceWanted() && Date.now() - raceAt < 500;
+        // (0.7.24) while a video prepares: logos breaking into shards (shatter.js), in place of the game
+        const fx = require('./shatter')();
+        let fxAt = 0;   // the last frame that drew it
+        const fxWanted = () => mode === 'player' && model.state === 'preparing' && model.connected && !!model.id;
+        try { fs.unlinkSync(path.join(ctx.dataDir, 'race.json')); } catch (e) { /* (the game's saved progress: none) */ }
         const practice = require('./practice')({ words: () => words, hasKey: () => model.gemini,
             hasRemote: () => model.can('remote'), openRemote: () => { show('remote'); remote.refresh(); },
             available: () => model.can('practice'), send: (m) => ctl.send(m), redraw: () => { dirty = true; kick(); },
@@ -670,12 +670,6 @@ mgu.run({
             // the Browser page's picture: a tap is a click on the web page, a drag scrolls it (browser.js)
             if (mode === 'browser' && browserP && browserP.touch(phase, sx, sy)) return true;
             if (wifiP && wifiP.touch(phase, sx, sy)) return true;   // (the password's keyboard)
-            // (0.7.13) the race: a finger on the road (not on a control) moves the car a lane, toward its side
-            if (phase === 1 && raceOn() && picArea) {
-                const x = sx / picArea.s, y = sy / picArea.s;
-                if (x < picArea.SW && !onCtl(picArea.ctls, x, y)) { race.tap(x); raceTouch = true; dirty = true; kick(); return true; }
-            }
-            if (raceTouch) { if (phase === 3) raceTouch = false; return true; }
             // a finger moved on the side pane's text: it scrolls (a line every PANE_LINE px); not moved, a tap as before
             const pb = paneBody;
             if (phase === 1) paneDrag = pb && mode === 'player' && sx / pb.s >= pb.x0 && sy / pb.s >= pb.y0 && sy / pb.s < pb.y1 ? { sy, top: paneTop, moved: false } : null;
@@ -822,8 +816,6 @@ mgu.run({
                 }
             }
             if (!dir) return;
-            // (0.7.13) the race on screen: the rocker moves the car a lane (prev: left, next: right), on the press
-            if (raceOn()) { race.press(dir === 'next' ? 1 : -1); held = { dir, study: 'race' }; dirty = true; kick(); return; }
             const study = studyWheel();
             if (study) { held = { dir, study }; return; }
             if (!steerable()) return;
@@ -1641,14 +1633,14 @@ mgu.run({
         }
         let OFF = translate('The RideTube service (jap-ridetube-d) is not running');
         let OFF2 = translate('Install the RideTube service (jap-ridetube-d) from the MGU Store');
-        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? edgeInset === 0 : null), edgeWhy: () => edgeWhy, race: () => race.speed(), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
+        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? edgeInset === 0 : null), edgeWhy: () => edgeWhy, get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
         // the phone bridge (bridge.js): the owner's phone, over the internet, through his server. It shows on the phone
         // what plays, the page here and the player's switches, and its actions run as taps here would
         bridgeP = require('./bridge')({ model, log, send: (o) => ctl.send(o),
             snapshot: () => ({
                 app: APP_VERSION, lang: getLanguage(),
-                // (Health check: what the phone page shows as its title says how this screen and the loading game run here)
-                screen: { mode, title: mode === 'health' ? 'меню: ' + (edgeInset ? 'отступ' : 'у края') + ' (' + edgeWhy + ')' + (race.speed().fps ? ' · игра ' + race.speed().fps + ' к/с' + (race.speed().lite ? ', меньше деталей' : '') : '')
+                // (Health check: what the phone page shows as its title says how this screen runs here)
+                screen: { mode, title: mode === 'health' ? 'меню: ' + (edgeInset ? 'отступ' : 'у края') + ' (' + edgeWhy + ')'
                     : mode === 'channel' && model.chan ? model.chan.title : mode === 'list' && model.plist ? model.plist.title : mode === 'results' ? String(model.q || '') : '' },
                 queue: upcoming(), channel: model.channel || (model.item(model.id) || {}).channel || '',
                 opts: { quality: String(settings.get('quality') || 'auto'), fill: settings.get('fill') !== false, repeat: repeatOn(), audio_only: audioOnly,
@@ -1965,13 +1957,13 @@ mgu.run({
             cv.xf(s, 0, 0);
             const LX = (cv.place && cv.place.touchX === 0 ? 0 : HMI.left) / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
-            // (0.7.13) preparing: the race under the controls, the progress in its corner (no ring); drawn every
-            // frame while it shows (dirty: the loop's next frame comes at once)
-            const racing = raceWanted();
+            // (0.7.24) preparing: the logos breaking into shards under the controls, the progress in its corner (no
+            // ring); drawn every frame while it shows (dirty: the loop's next frame comes at once)
+            const racing = fxWanted();
             if (racing) {
-                race.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red,
+                fx.draw(cv, SW, SH, { left: LX, pct: model.pct, color: C.red,
                     text: model.retry ? prepText() : 'Видео загружается · ' + Math.round(model.pct || 0) + ' %' });
-                raceAt = Date.now(); dirty = true;
+                fxAt = Date.now(); dirty = true;
             }
             // a round control: dark, white when the controller is on it (its glyph dark then)
             const ctl = (key, x, y, r, fn, glyph, hold) => {
@@ -2491,7 +2483,7 @@ mgu.run({
                 dirty = false; lastRev = model.rev; lastT = now;
                 const cv = ctx.canvas(W, H).clear(C.bg);
                 frameNo++;
-                if (raceAt && !raceWanted()) { race.finish(); raceAt = 0; }
+                if (fxAt && !fxWanted()) { fx.finish(); fxAt = 0; }
                 inset(cv);
                 const netErr = cv.own && noNet();
                 if (mode === 'player' && !netErr && cv.own && cv.place && cv.place.full) drawFull(cv);

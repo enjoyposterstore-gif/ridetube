@@ -35,9 +35,6 @@ module.exports = function healthPage(o) {
         const edge = o.edge ? o.edge() : null;
         if (edge !== null && (items.length || h.error)) items.push(edge ? { key: 'width', ok: true, text: t("Taps reach the screen's left edge") }
             : { key: 'width', ok: false, hint: true, text: t('For the full width, install Full-width touch from the MGU Store') + why(o.edgeWhy ? o.edgeWhy() : '') });
-        // how the loading game last ran on this head unit (game.js speed)
-        const run = o.race ? o.race() : null;
-        if (run && run.fps && (items.length || h.error)) items.push({ key: 'game', ok: run.fps >= 45, hint: true, text: 'Игра: ' + run.fps + ' к/с' + (run.lite ? ', меньше деталей' : '') });
         const bottom = H + (cv.own ? cv.extra : 0), rows = items.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r.key) - rank(b.r.key) || a.i - b.i).map((x) => x.r);
         const bad = rows.filter((r) => !r.ok && !unknown(r)).length;
         const head = h.loading ? t('Checking...') : h.error ? t('Health check: ') + t(h.error)

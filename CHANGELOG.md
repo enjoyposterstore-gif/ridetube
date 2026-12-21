@@ -1,5 +1,10 @@
 # Changelog
 
+## App 0.7.24 (fork)
+
+- The game shown while a video prepares is removed (`game.js`, its saved progress, its Health check row). In its place YouTube logos come up, crack and fly apart in shards (`shatter.js`); the progress stays in the bottom right corner. Nothing to steer: the rocker and a tap keep their player meaning while a video prepares.
+- The HMI's own bar (Play, -10 s, +10 s, Player, Search) over an empty page no longer shows for a few seconds when the renderer's connection drops and comes back, or while the app opens: the bar stays hidden while the renderer is waited for (15 s for one that was there, 5 s at the start), then shows with the page as before if there is no renderer after all. Not tried in the car.
+
 ## App 0.7.23 (fork)
 
 - Favourite channels: the tiles' thumbnails load (their videos were not among the lists the model knows); more categories than fit in the row get arrows; up to 24 categories of 60 channels.
