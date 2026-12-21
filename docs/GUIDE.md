@@ -14,7 +14,7 @@ the car, over the car's own internet connection:
 - Search, channel pages, chapters, the video quality and fill or fit for the picture.
 - Skip segments from [SponsorBlock](https://sponsor.ajay.app) (sponsors, self-promotion, intros and similar).
 - The sound plays through the car's own media player.
-- RideTube requests video while its player is on screen, regardless of the speed reading. Display while driving depends on iDrive support.
+- RideTube requests video while its player is on screen, Display while driving depends on iDrive support.
 - Videos stream. The head unit fetches about 2 minutes ahead of where you are, keeps that part in RAM (a few
   tens of MB at most) and drops what you have watched, so stopping after five minutes uses about five minutes of
   data. A far seek, forward or back, usually starts playing in a second or two.
@@ -56,7 +56,7 @@ keeps out of that strip. Health check's width row says which one you have.
 - **Parked: pause when the 12 V battery is under** 60, 65 (default) or 70 %, or never.
 - **Sign in** / **Sign out** in the app's menu.
 
-The keyboard and 12 V battery guard use the parked check. A reading older than 5 seconds counts as driving.
+The keyboard and 12 V battery guard use the parked check.
 
 ## Known limits
 
