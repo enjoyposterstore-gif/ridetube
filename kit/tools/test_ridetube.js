@@ -407,6 +407,8 @@ async function appFrames() {
     process.env.MGU_RENDERD_FILE = file;
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-ridetube');
     const gate = process.env.MGU_YT_CLUSTER_GATE = path.join(dir, 'video-gate');
+    const swFile = process.env.MGU_YT_CLUSTER_SWITCH = path.join(dir, 'video-switch');
+    const swAt = (text, dt) => { fs.writeFileSync(swFile, text + '\n'); const t = (Date.now() + dt) / 1000; fs.utimesSync(swFile, t, t); };
     const gateAt = (dt) => { fs.writeFileSync(gate, ''); const t = (Date.now() + dt) / 1000; fs.utimesSync(gate, t, t); };
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
@@ -549,6 +551,32 @@ async function appFrames() {
         await lastIs(d, { cmd: 'video', on: true }, 'Audio only off');
         fs.unlinkSync(gate);
         await hu.loopFn();
+        // (0.7.23) the steering wheel button swapped the cluster (its service writes video-switch): the centre screen swaps the
+        // other way. The map on the cluster: YouTube comes to this screen; YouTube on the cluster: this screen is left
+        { const did = [], o0 = hu.ui.open, c0 = hu.ui.close;
+          hu.ui.open = function (n) { did.push('open ' + n); return o0.apply(this, arguments); };
+          hu.ui.close = function (n) { did.push('close ' + n); return c0.apply(this, arguments); };
+          try {
+            await sleep(350);
+            assert.deepStrictEqual(did, [], 'no file: nothing');
+            swAt('map 5', -5000); await sleep(350);
+            assert.deepStrictEqual(did, [], 'a switch older than 3 s: nothing');
+            swAt('map 6', 0); await sleep(350);
+            assert.deepStrictEqual(did, ['open VIEW'], 'the map on the cluster: YouTube to the centre screen');
+            await sleep(350);
+            assert.deepStrictEqual(did, ['open VIEW'], 'once: the same file read again is no new switch');
+            swAt('video 7', 0); await sleep(350);
+            assert.deepStrictEqual(did, ['open VIEW', 'close VIEW'], 'YouTube on the cluster: the centre screen left');
+            assert.deepStrictEqual(d.cmds('video').slice(-1)[0], { cmd: 'video', on: true }, 'and the sound and picture go on');
+            assert.ok(d.cmds('stop').length === 0 || d.got.slice(-6).every((c) => c.cmd !== 'stop'), 'nothing stopped');
+            swAt('map 1', 0); await sleep(350);
+            assert.deepStrictEqual(did, ['open VIEW', 'close VIEW', 'open VIEW'], 'the service started again (its count from 1): a switch all the same');
+            swAt('rm -rf 9', 0); await sleep(350);
+            assert.strictEqual(did.length, 3, 'not the service\'s words: nothing');
+            fs.unlinkSync(swFile); await sleep(350);
+            assert.strictEqual(did.length, 3, 'the file gone: nothing');
+          } finally { hu.ui.open = o0; hu.ui.close = c0; try { fs.unlinkSync(swFile); } catch (e) { /* gone */ } }
+          await hu.loopFn(); }
         // Audio only (0.7.7): no picture asked while on, the sound plays on; pressed again, the picture again
         disp.pageTargets.find((t) => t.key === 'ov:audio').run();
         await lastIs(d, { cmd: 'video', on: false }, 'Audio only: the picture off');
@@ -3024,6 +3052,8 @@ async function wp12Frames(x) {
         const row = (ri) => disp.pageTargets.filter((t) => new RegExp('^h:' + ri + ':').test(t.key)).map((t) => t.key.split(':').slice(2).join(':')).filter((k) => k !== '<' && k !== '>');     // (not a shelf's arrows)
         assert.deepStrictEqual(row(0), ['fa000000000', 'fa000000001', 'fa000000002', 'fa000000003', 'fa000000004', '::ch' + A], 'a channel: its five newest and "open the channel"');
         assert.deepStrictEqual(row(1), ['::ch' + B], 'a channel with no videos: its tile only');
+        await until(() => d.cmds('thumb').some((c) => c.id === 'fa000000000'), 3000, '(0.7.23) the favourites\' thumbnails asked for');
+        assert.ok(['fa000000001', 'fa000000002', 'fa000000003'].every((id) => d.cmds('thumb').some((c) => c.id === id)), 'every tile in view: ' + d.cmds('thumb').map((c) => c.id).slice(-8));
         assert.ok(!tg(/^h:2:/) && says(/Chan One/) && says(/Chan Two/) && says(/^Открыть канал$/), 'two channels (the bad id left out): ' + seen.join('|'));
         if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'fav-page');
         tg('hist:cat:1').run(); await redraw();
@@ -3037,9 +3067,28 @@ async function wp12Frames(x) {
         assert.ok(tg('hist:cat:1') && row(0)[0] === 'fc000000000', 'back on History: the tab and category as left');
         tg('hist:tab:hist').run(); await redraw();
         assert.ok(!tg('hist:cat:0') && !tg(/^h:\d+:fc/), 'the History tab again');
-        // the server did not answer: said, with why
+        // (0.7.23) more categories than fit in the row: arrows to the rest
         tg('hist:tab:fav').run();
         await until(() => d.cmds('browse').length > nb, 3000, 'asked again by the tab');
+        d.send({ ev: 'browser', seq: d.cmds('browse').slice(-1)[0].seq, op: 'open', favs: { rev: 2, cats: Array.from({ length: 12 }, (x, i) => ({ title: 'Категория номер ' + (i + 1), chans: [{ id: A, title: 'Chan One', items: vids('fa', 2) }] })) } });
+        await sleep(80); await redraw();
+        const catsShown = () => disp.pageTargets.filter((t) => /^hist:cat:\d+$/.test(t.key)).map((t) => +t.key.split(':')[2]);
+        const first = catsShown();
+        assert.ok(first[0] === 0 && first.length >= 3 && first.length < 12 && tg('hist:cat:>') && !tg('hist:cat:<'), 'twelve categories: the first ones and an arrow on: ' + first);
+        assert.ok(disp.pageTargets.filter((t) => /^hist:cat:/.test(t.key)).every((t) => (t.x + t.w) * disp.place.scale <= 1920), 'all inside the screen');
+        const seenCats = first.slice();
+        for (let k = 0; k < 6 && tg('hist:cat:>'); k++) { tg('hist:cat:>').run(); await redraw(); catsShown().forEach((i) => seenCats.push(i)); }
+        assert.deepStrictEqual(seenCats, Array.from({ length: 12 }, (x, i) => i), 'the arrow reaches every category once: ' + seenCats);
+        assert.ok(tg('hist:cat:<') && !tg('hist:cat:>'), 'the last ones: an arrow back only');
+        tg('hist:cat:11').run(); await redraw();
+        assert.deepStrictEqual(row(0), ['fa000000000', 'fa000000001', '::ch' + A], 'a category from the far end opens');
+        for (let k = 0; k < 6 && tg('hist:cat:<'); k++) { tg('hist:cat:<').run(); await redraw(); }
+        assert.deepStrictEqual(catsShown(), first, 'and back to the first ones');
+        if (process.env.FULLSNAP) require(process.env.FULLSNAP)(hu, 'fav-many');
+        // the server did not answer: said, with why
+        const nb2 = d.cmds('browse').length;
+        tg('hist:tab:fav').run();
+        await until(() => d.cmds('browse').length > nb2, 3000, 'asked again by the tab');
         d.send({ ev: 'browser', seq: d.cmds('browse').slice(-1)[0].seq, op: 'open', error: 'timeout', net: true });
         await sleep(80); await redraw();
         assert.ok(tg('hist:cat:0'), 'a failed refresh keeps the list known');

@@ -122,6 +122,7 @@ class Model {
         this.results = [];           // [{id,title,channel,duration_s}]
         this.thumbs = {};            // id -> { w, h, buf } (RGBA, 160x90 or 320x180), for ids some list shows
         this.pending = new Set();    // ids whose thumb was asked and has not come yet
+        this.favs = [];              // (0.7.23) the favourite channels' videos (favs.js): known, so their thumbs load and a press is prepared
         this.searchError = null;     // what the last search got instead of results (proxy offline, no answer)
         this.searchT = 0;
         this.state = 'idle'; this.pct = 0; this.id = null; this.title = ''; this.channel = '';
@@ -338,7 +339,7 @@ class Model {
         if (this.plist) f.push(this.plist);
         if (this.related) f.push(this.related);
         const askVids = this.ask ? [].concat(...this.ask.turns.map((t) => [].concat(...t.blocks.map((b) => b.videos || [])))) : [];   // (the Ask pane's video cards)
-        return this.results.concat(this.resume, this.library, askVids, ...f.map((x) => x.items || []), ...f.map((x) => [].concat(...(x.shelves || []).map((s) => s.items))));
+        return this.results.concat(this.resume, this.library, this.favs, askVids, ...f.map((x) => x.items || []), ...f.map((x) => [].concat(...(x.shelves || []).map((s) => s.items))));
     }
     /** the videos whose pictures the playlist tiles show */
     _plThumbs() { return ((this.pls && this.pls.items) || []).map((p) => p.thumb).filter(Boolean); }

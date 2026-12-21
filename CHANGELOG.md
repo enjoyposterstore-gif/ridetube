@@ -1,5 +1,10 @@
 # Changelog
 
+## App 0.7.23 (fork)
+
+- Favourite channels: the tiles' thumbnails load (their videos were not among the lists the model knows); more categories than fit in the row get arrows; up to 24 categories of 60 channels.
+- A double press of the steering wheel button (Maps on cluster G20 0.25.0 or newer writes `/run/waze-on-cluster/video-switch`): the map back on the cluster brings YouTube to the centre screen, YouTube on the cluster makes it leave the centre screen (the sound and the cluster's picture go on). The app cannot open CarPlay or press MAP by itself.
+
 ## App 0.7.22 (fork)
 
 - History has two tabs: History, and the owner's favourite channels by category. Each channel is a shelf of its five newest videos (no Shorts) with a tile that opens the channel. The list is kept on the owner's server and edited on the phone page; it reaches the car through the browser's relay, so the service stays 0.6.2.

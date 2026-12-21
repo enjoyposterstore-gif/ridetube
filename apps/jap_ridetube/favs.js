@@ -19,9 +19,9 @@ const text = (x, n) => (typeof x === 'string' ? x.slice(0, n) : '');
 function take(f) {
     const cats = f && Array.isArray(f.cats) ? f.cats : null;
     if (!cats) return null;
-    return cats.slice(0, 12).filter((c) => c && typeof c.title === 'string' && c.title && Array.isArray(c.chans)).map((c) => ({
+    return cats.slice(0, 24).filter((c) => c && typeof c.title === 'string' && c.title && Array.isArray(c.chans)).map((c) => ({
         title: text(c.title, 40),
-        chans: c.chans.slice(0, 12).filter((ch) => ch && CHAN_RE.test(String(ch.id))).map((ch) => {
+        chans: c.chans.slice(0, 60).filter((ch) => ch && CHAN_RE.test(String(ch.id))).map((ch) => {
             const name = text(ch.title, 80) || ch.id;
             return { id: ch.id, title: name, items: (Array.isArray(ch.items) ? ch.items : []).slice(0, 8).filter((v) => v && VID_RE.test(String(v.id)))
                 .map((v) => ({ id: v.id, title: text(v.title, 200) || v.id, channel: name, duration_s: null, meta: v.ago ? [text(v.ago, 30)] : [] })) };
@@ -51,7 +51,8 @@ module.exports = function favs(o) {
             if (m.ev !== 'browser' || !st.loading || m.seq !== st.seq) return;
             st.loading = false;
             const cats = m.error ? null : take(m.favs);
-            if (cats) { st.cats = cats; st.at = Date.now(); st.error = null; } else st.error = m.net ? 'net' : text(String(m.error || 'bad answer'), 60);
+            // (the model knows a video by its lists: these become one of them, else no thumbnail is asked for)
+            if (cats) { st.cats = cats; st.at = Date.now(); st.error = null; o.model.favs = [].concat.apply([], [].concat.apply([], cats.map((c) => c.chans.map((ch) => ch.items)))); if (o.model._prune) o.model._prune(); } else st.error = m.net ? 'net' : text(String(m.error || 'bad answer'), 60);
             o.redraw();
         }
     };

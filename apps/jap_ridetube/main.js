@@ -85,6 +85,22 @@ const VID = 1, VPATH = process.env.MGU_YT_VIDEO || '/dev/shm/mgu-video-ridetube'
 // Maps on cluster G20 shows ytdec's frames on the instrument cluster. While it wants them (its switch on and the car in P) it
 // rewrites this file every second: a fresh one keeps the picture decoded with the player's page off the centre screen
 const CLUSTER_GATE = process.env.MGU_YT_CLUSTER_GATE || '/run/waze-on-cluster/video-gate', GATE_MS = 3000;
+// A double press of the steering wheel button swaps the cluster between the map and YouTube (the cluster's service does
+// that) and writes "video <n>" or "map <n>" here; the centre screen then swaps the other way: the map on the cluster ->
+// YouTube here, YouTube on the cluster -> YouTube leaves this screen. A file that was there at start means nothing.
+const CLUSTER_SWITCH = process.env.MGU_YT_CLUSTER_SWITCH || '/run/waze-on-cluster/video-switch';
+let switchSeen;
+function clusterSwitch() {
+    let cur = null, what = null;
+    try {
+        const st = fs.statSync(CLUSTER_SWITCH), m = /^(video|map) \d{1,12}$/.exec(fs.readFileSync(CLUSTER_SWITCH, 'utf8').slice(0, 40).trim());
+        cur = (m ? m[0] : '?') + '|' + st.mtimeMs;
+        if (m && Math.abs(Date.now() - st.mtimeMs) <= GATE_MS) what = m[1];
+    } catch (e) { cur = null; }
+    if (switchSeen === undefined || cur === switchSeen) { switchSeen = cur; return null; }
+    switchSeen = cur;
+    return what;
+}
 function clusterWants() { try { return Math.abs(Date.now() - fs.statSync(CLUSTER_GATE).mtimeMs) <= GATE_MS; } catch (e) { return false; } }
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
@@ -1049,6 +1065,16 @@ mgu.run({
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
+            const sw = clusterSwitch();
+            if (sw === 'map') {            // the cluster went back to its map: YouTube to this screen, on what plays if anything does
+                log.info('cluster: map there, YouTube here');
+                if (model.id && ['playing', 'paused', 'preparing'].indexOf(model.state) >= 0 && mode !== 'player') show('player');
+                ui.open('VIEW');
+            } else if (sw === 'video') {   // YouTube went to the cluster: this screen is left to the car (as its back does; the sound and the cluster's picture go on)
+                log.info('cluster: YouTube there, leaving this screen');
+                if (model.id && ['playing', 'paused', 'preparing'].indexOf(model.state) >= 0 && mode !== 'player') show('player');   // (the cluster's picture is the player's)
+                ['VIEW', 'MAIN'].forEach((n) => { if (ui.isVisible(n)) Promise.resolve(ui.close(n)).catch((e) => log.warn('leave ' + n + ': ' + e)); });
+            }
             const want = mode === 'player' && shown && !audioOnly;
             if (phrase && (!want || phrase.id !== model.id || paneMode !== 'learn' || !['playing', 'paused'].includes(model.state))) phraseAction('off');
             if (!shown && practice.active()) practice.end();
@@ -1440,7 +1466,7 @@ mgu.run({
 
         // (0.7.22) History: two tabs. The account's History as it was, and the owner's favourite channels by category
         // (favs.js: kept on his server), each channel a shelf of its newest videos with a tile that opens the channel
-        let histTab = 'hist', favCat = 0;
+        let histTab = 'hist', favCat = 0, favOff = 0;      // (favOff: the first category shown in the row, more of them than fit)
         const FAV_WHY = { old: 'Нужна служба YouTube 0.6.0 или новее', service: 'Служба YouTube не отвечает', net: 'Проверьте интернет машины', no_bridge: 'Служба YouTube не может выйти на сервер' };
         function drawHist(cv) {
             const tab = (key, label, x, y, h, size, act, selected) => {
@@ -1465,8 +1491,15 @@ mgu.run({
                 return;
             }
             if (favCat >= cats.length) favCat = 0;
+            // the categories in one row: those that fit from favOff on, with arrows to the rest
+            const wd = (c) => Math.round(cv.textWidth(c.title, 20, LITB)) + 56, right = W - 24, ARROW = 68;
+            const fits = (from) => { let n = 0, at = X0 + (from > 0 ? ARROW : 0); while (from + n < cats.length && at + wd(cats[from + n]) <= right - (from + n + 1 < cats.length ? ARROW : 0)) at += wd(cats[from + n++]); return Math.max(1, n); };
+            if (favOff >= cats.length) favOff = 0;
+            const n = fits(favOff);
             x = X0;
-            cats.forEach((c, i) => { x += tab('hist:cat:' + i, c.title, x, TOP + 60, 44, 20, go(() => { favCat = i; }), i === favCat); });
+            if (favOff > 0) x += tab('hist:cat:<', '<', x, TOP + 60, 44, 22, () => { let p = favOff - 1; while (p > 0 && p - 1 + fits(p - 1) >= favOff) p--; favOff = p; dirty = true; }, false);
+            for (let i = favOff; i < favOff + n; i++) x += tab('hist:cat:' + i, cats[i].title, x, TOP + 60, 44, 20, go(() => { favCat = i; }), i === favCat);
+            if (favOff + n < cats.length) tab('hist:cat:>', '>', x, TOP + 60, 44, 22, () => { favOff += n; dirty = true; }, false);
             drawPage(cv, cats[favCat].chans.map((ch) => ({ title: ch.title, sub: ch.items.length ? '' : 'новых видео нет',
                 items: ch.items.concat([{ id: '::ch' + ch.id, title: 'Открыть канал', sub: ch.title, act: () => openChannel({ id: ch.id, title: ch.title }), glyph: ALL }]) })), TOP + 114);
         }
